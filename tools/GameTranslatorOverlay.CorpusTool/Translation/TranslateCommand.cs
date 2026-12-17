@@ -8,6 +8,7 @@ using GameTranslatorOverlay.Core.Translation;
 using GameTranslatorOverlay.CorpusTool.Safety;
 using GameTranslatorOverlay.Infrastructure.Caching;
 using GameTranslatorOverlay.Infrastructure.Content;
+using GameTranslatorOverlay.Infrastructure.Corpus;
 using GameTranslatorOverlay.Infrastructure.Providers;
 using GameTranslatorOverlay.Infrastructure.Storage;
 

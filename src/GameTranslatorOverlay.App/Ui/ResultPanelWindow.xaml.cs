@@ -85,6 +85,17 @@ public partial class ResultPanelWindow : Window
         NativeMethods.SetWindowLongPtr(_hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle));
     }
 
+    public void ForgetResults()
+    {
+        _autoHideTimer.Stop();
+        _saveCorrection = null;
+        _addTerm = null;
+        _items.Clear();
+        WarningText.Text = string.Empty;
+        if (IsVisible) Hide();
+        SetNoActivate(true);
+    }
+
     public void ShowResults(
         RegionTranslationResult result,
         AppSettings settings,
@@ -201,7 +212,7 @@ public partial class ResultPanelWindow : Window
         if (ItemFrom(sender) is not { } item) return;
 
         var corrected = item.EditText.Trim();
-        if (corrected.Length == 0 || _saveCorrection is null)
+        if (corrected.Length == 0 || _saveCorrection is null || !_items.Contains(item))
         {
             item.IsEditing = false;
             SetNoActivate(true);
@@ -228,7 +239,7 @@ public partial class ResultPanelWindow : Window
 
     private async void OnAddTermClick(object sender, RoutedEventArgs e)
     {
-        if (ItemFrom(sender) is not { } item || _addTerm is null) return;
+        if (ItemFrom(sender) is not { } item || _addTerm is null || !_items.Contains(item)) return;
         if (item.TranslatedText is "—" or "") return;
 
         try

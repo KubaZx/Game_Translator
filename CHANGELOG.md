@@ -2,6 +2,28 @@
 
 Wersjonowanie: SemVer. Daty w formacie RRRR-MM-DD.
 
+## [0.11.0] — w przygotowaniu
+
+### Podczas gry
+
+- Po zgubieniu napisu nakładka sprawdza jego treść przed przywróceniem. Zmiana klawisza, liczby, znaku premii lub stanu drzwi unieważnia stary odczyt. Powtarzające się etykiety zachowują pozycję przy odczycie fragmentu menu.
+- Znane napisy mogą pojawić się także przy dwóch zajętych miejscach u dostawcy. Poprawki gracza są sprawdzane w trakcie oczekiwania. Usuwanie napisów omija kolejkę przygotowania fontów.
+- **Dopasuj do gry** proponuje strefy na lokalnym obrazie okna. Możesz oznaczyć menu, HUD, dialog, napis w świecie i obszar chroniony. Układ jest przypisany do nazwy procesu. W trybie prywatnym zmiany pozostają w pamięci.
+- Powtórny OCR wybranego wycinka pomaga przy uszkodzonym napisie. Układ wierszy uwzględnia sąsiadów i ikony. W trybie zakrywania wyraźnie oddzielone daty i wartości zostają w grze.
+- Opcjonalne `GTO_TRACK_SIGN_TILT=1` koryguje lekki skos śledzonych szyldów jednowierszowych bez ikon. Eksperyment obejmuje pionowe ścinanie obrazu, do 8%.
+- Raport czasu podaje p95, czas pierwszej części, przekazania do WPF, pierwszej klatki i usuwania.
+
+### Tłumaczenia i bezpieczeństwo danych
+
+- Zmiana gry dobiera profil albo wraca do ustawień ogólnych. Dodano przypięcie wyboru oraz zarządzanie profilami bez uruchamiania gry.
+- Wybrane wieloznaczne angielskie etykiety korzystają z odrębnych tłumaczeń dla profili. Liczniki znają polskie formy 12 rzeczowników. Przy krytycznym błędzie klawisza, znaku, procentu lub powtórzenia liczby gracz widzi oryginał. Ręczne korekty zachowują pierwszeństwo.
+- **Live tylko z okna gry** wyklucza awaryjny odczyt pulpitu. Sesja sprawdza właściciela okna, także przy oczekiwaniu na tłumaczenie. Zmiana prywatności czyści również przypięty panel.
+- Cache-only blokuje test dostawcy. Limit uwzględnia kolejne próby HTTP tłumaczenia, również po podziale partii i przejściu ze strumienia na zwykłą odpowiedź. To licznik znaków źródłowych, a rozliczenie dostawcy może być inne.
+- **Przygotuj grę** uruchamia lokalny czytnik dla obsługiwanego profilu offline, pokazuje zakres i szacowany koszt. Wysyłka wymaga zaznaczenia zgody i osobnego kliknięcia. Przygotowane warianty kwestii można rozróżnić według widocznego imienia mówcy.
+- Pakiet portable zawiera oddzielny czytnik i dokumentację z działającymi ścieżkami. Publikacja w CI zależy od obu zadań testowych.
+
+Szczegóły prób i ograniczeń zawiera [opis testów](docs/TESTING.md). Zmian nie sprawdzono jeszcze w grze na żywo.
+
 ## [0.10.1] — 2026-11-10
 
 Szybszy napis: dla tekstu, który program już zna, i dla nowego tekstu, który wskakuje po chwili

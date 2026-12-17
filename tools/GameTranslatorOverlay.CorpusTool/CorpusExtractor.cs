@@ -90,6 +90,8 @@ public sealed class CorpusExtractor(IProcessLister processLister)
         var result = RecipeRunner.Run(recipe, unity.TextAssets);
         parse.Stop();
 
+        if (result.Entries.Count == 0)
+            throw new RefusedException("Nie znaleziono tekstów dla tej wersji gry. Lokalna lista pozostaje bez zmian.");
         WriteAtomically(outputPath, writer => CorpusJsonl.Write(writer, result.Entries));
         total.Stop();
 

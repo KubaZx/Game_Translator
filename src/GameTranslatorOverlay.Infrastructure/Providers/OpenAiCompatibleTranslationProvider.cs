@@ -77,10 +77,11 @@ public sealed class OpenAiCompatibleTranslationProvider(
         return model;
     }
 
-    protected override async Task<string?> CompleteAsync(string systemPrompt, string userMessage, CancellationToken cancellationToken)
+    protected override async Task<string?> CompleteAsync(
+        string systemPrompt, string userMessage, Action? beforeSend, CancellationToken cancellationToken)
     {
         var call = PrepareCall(systemPrompt, userMessage, stream: false);
-        var response = await SendChatAsync(call, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+        var response = await SendChatAsync(call, HttpCompletionOption.ResponseContentRead, beforeSend, cancellationToken).ConfigureAwait(false);
         using (response)
         {
             return await ReadChatResponseAsync(response, cancellationToken).ConfigureAwait(false);
@@ -90,22 +91,22 @@ public sealed class OpenAiCompatibleTranslationProvider(
     private readonly ConcurrentDictionary<string, byte> _streamRejected = new(StringComparer.OrdinalIgnoreCase);
 
     protected override async Task<string?> CompleteStreamingAsync(
-        string systemPrompt, string userMessage, LlmTranslationStreamParser stream, CancellationToken cancellationToken)
+        string systemPrompt, string userMessage, LlmTranslationStreamParser stream, Action? beforeSend, CancellationToken cancellationToken)
     {
         var call = PrepareCall(systemPrompt, userMessage, stream: true);
         if (_streamRejected.ContainsKey(call.BaseUri.Authority))
         {
-            return await CompleteAsync(systemPrompt, userMessage, cancellationToken).ConfigureAwait(false);
+            return await CompleteAsync(systemPrompt, userMessage, beforeSend, cancellationToken).ConfigureAwait(false);
         }
 
         HttpResponseMessage response;
         try
         {
-            response = await SendChatAsync(call, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            response = await SendChatAsync(call, HttpCompletionOption.ResponseHeadersRead, beforeSend, cancellationToken).ConfigureAwait(false);
         }
         catch (TranslationException ex) when (ex.Kind is TranslationFailureKind.InvalidRequest or TranslationFailureKind.Unknown)
         {
-            var result = await CompleteAsync(systemPrompt, userMessage, cancellationToken).ConfigureAwait(false);
+            var result = await CompleteAsync(systemPrompt, userMessage, beforeSend, cancellationToken).ConfigureAwait(false);
             _streamRejected.TryAdd(call.BaseUri.Authority, 0);
             Logger.LogInformation("{Provider}: serwer {Server} odrzucił odpowiedź strumieniowaną — dalej bez strumienia",
                 ProviderName, call.BaseUri.Authority);
@@ -255,7 +256,7 @@ public sealed class OpenAiCompatibleTranslationProvider(
     }
 
     private async Task<HttpResponseMessage> SendChatAsync(
-        ChatCall call, HttpCompletionOption completionOption, CancellationToken cancellationToken)
+        ChatCall call, HttpCompletionOption completionOption, Action? beforeSend, CancellationToken cancellationToken)
     {
         var (baseUri, request, apiKey, keyWithheld) = call;
         HttpResponseMessage response;
@@ -282,7 +283,7 @@ public sealed class OpenAiCompatibleTranslationProvider(
                 cancellationToken,
                 isRetryable: static failure =>
                     (failure.StatusCode == 429 && !IsQuotaExhausted(failure)) || failure.StatusCode >= 500,
-                completionOption: completionOption).ConfigureAwait(false);
+                completionOption: completionOption, beforeSend: beforeSend).ConfigureAwait(false);
         }
         catch (TranslationException ex) when (ex.Kind == TranslationFailureKind.NetworkError && LlmEndpoint.IsLoopback(baseUri))
         {

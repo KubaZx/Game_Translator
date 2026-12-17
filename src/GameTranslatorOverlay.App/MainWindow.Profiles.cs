@@ -36,6 +36,10 @@ public partial class MainWindow
         {
             var profileNames = new List<string> { NoProfileLabel };
             profileNames.AddRange(_orchestrator.Profiles.Where(static p => !ProfileTemplates.IsTemplate(p)).Select(static p => p.Name));
+            var managed = CmbManageProfiles.SelectedItem as string;
+            CmbManageProfiles.ItemsSource = new[] { "Profil wybranego okna" }.Concat(profileNames.Skip(1)).ToList();
+            CmbManageProfiles.SelectedIndex = managed is not null && profileNames.IndexOf(managed) > 0
+                ? profileNames.IndexOf(managed) : 0;
             CmbProfile.ItemsSource = profileNames;
             CmbProfile.SelectedItem = _orchestrator.ActiveProfile?.Name ?? NoProfileLabel;
         }
@@ -47,11 +51,21 @@ public partial class MainWindow
 
     private sealed record ProfileCardState(TargetWindow? Window, GameProfile? Match, string? File, bool Own);
 
+    private void OnManagedProfileChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingUi) return;
+        _profileEditor = ProfileEditor.None;
+        TxtProfileEditError.Text = string.Empty;
+        UpdateGameProfileCard();
+    }
+
     private ProfileCardState CurrentProfileCard()
     {
         var window = WindowsList.SelectedItem as TargetWindow;
         var active = _orchestrator.ActiveProfile;
-        var match = window is null ? null
+        var match = CmbManageProfiles.SelectedIndex > 0
+            ? _orchestrator.Profiles.FirstOrDefault(p => p.Name == CmbManageProfiles.SelectedItem as string)
+            : window is null ? null
             : active is not null && active.ProcessNames.Any(name => LiveTargetResolver.SameProcess(name, window.ProcessName)) ? active
             : ProfileProcessMatcher.FindByProcess(_orchestrator.Profiles, window.ProcessName, IsOwnProfile);
         var file = _orchestrator.ProfileFile(match);
@@ -63,7 +77,7 @@ public partial class MainWindow
         var (window, match, file, own) = CurrentProfileCard();
         var privateMode = _settings.PrivateMode;
         if (privateMode && _profileEditor is ProfileEditor.Creating or ProfileEditor.Renaming) _profileEditor = ProfileEditor.None;
-        var sameWindow = window is not null && LiveTargetResolver.SameProcess(_profileEditorProcess, window.ProcessName);
+        var sameWindow = CmbManageProfiles.SelectedIndex > 0 || window is not null && LiveTargetResolver.SameProcess(_profileEditorProcess, window.ProcessName);
         if (_profileEditor == ProfileEditor.Creating && (!sameWindow || match is not null)) _profileEditor = ProfileEditor.None;
         if (_profileEditor == ProfileEditor.Renaming && (!sameWindow || !own)) _profileEditor = ProfileEditor.None;
         if (_profileEditor == ProfileEditor.Tuning && TuningTarget() is null) _profileEditor = ProfileEditor.None;
@@ -72,7 +86,7 @@ public partial class MainWindow
         var tuning = _profileEditor == ProfileEditor.Tuning;
 
         var hasProcess = window is not null && LiveTargetResolver.NormalizeProcessName(window.ProcessName).Length > 0;
-        TxtProfileNoWindow.Visibility = window is null && !tuning ? Visibility.Visible : Visibility.Collapsed;
+        TxtProfileNoWindow.Visibility = window is null && match is null && !tuning ? Visibility.Visible : Visibility.Collapsed;
         PnlProfileMatched.Visibility = match is not null && _profileEditor is not (ProfileEditor.Renaming or ProfileEditor.Tuning)
             ? Visibility.Visible : Visibility.Collapsed;
         PnlProfileRename.Visibility = _profileEditor == ProfileEditor.Renaming ? Visibility.Visible : Visibility.Collapsed;
@@ -104,6 +118,12 @@ public partial class MainWindow
             : "Nie udało się odczytać nazwy procesu tego okna (np. gra działa jako administrator), więc profilu nie da się do niej dopasować.";
 
         var live = _liveSession is not null;
+        BtnZones.IsEnabled = hasProcess && !live && !_selectingZones;
+        var zoneCount = window is null ? 0 : ZonesFor(window).Count;
+        TxtZones.Text = live ? "Zatrzymaj live, aby dopasować obszary gry."
+            : !hasProcess ? "Wybierz okno, aby dopasować obszary. Profile możesz edytować także po zamknięciu gry."
+            : zoneCount > 0 ? $"Obszary gry · {zoneCount}  —  otwórz podgląd, aby je zmienić."
+            : "Wyznacz dialogi, menu i miejsca, które mają pozostać odsłonięte.";
         BtnCreateProfile.IsEnabled = hasProcess && !live && !privateMode;
         BtnSaveNewProfile.IsEnabled = !live && !privateMode;
         BtnRenameProfile.IsEnabled = !live && !privateMode;
@@ -484,10 +504,10 @@ public partial class MainWindow
     private void OnRenameProfileClick(object sender, RoutedEventArgs e)
     {
         var (window, match, _, own) = CurrentProfileCard();
-        if (_liveSession is not null || _settings.PrivateMode || window is null || match is null || !own) return;
+        if (_liveSession is not null || _settings.PrivateMode || match is null || !own) return;
 
         _profileEditor = ProfileEditor.Renaming;
-        _profileEditorProcess = window.ProcessName;
+        _profileEditorProcess = window?.ProcessName;
         TxtRenameProfile.Text = match.Name;
         TxtProfileEditError.Text = string.Empty;
         UpdateGameProfileCard();
@@ -647,6 +667,7 @@ public partial class MainWindow
 
     private void ApplyProfileCatalogChange(string? activeProfileId)
     {
+        ForgetManualResults();
         _settings.ActiveProfileId = activeProfileId;
         _orchestrator.ReloadProfiles();
         if (_orchestrator.ActiveProfile is null) _settings.ActiveProfileId = null;

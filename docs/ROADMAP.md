@@ -1,6 +1,21 @@
 # Roadmap — GameTranslatorOverlay
 
-## Obecny stan — 10 listopada 2026
+## Wersja rozwojowa 0.11.0 — 17 grudnia 2026
+
+Po przeglądzie 0.10.1 dodaliśmy kontrolę treści przy odzyskiwaniu napisu, częściowe
+wyniki przy pełnej kolejce, reguły układu i strefy dla gier oraz kreator przygotowania
+tekstów obsługiwanego profilu. [Wyniki prób lokalnych](TESTING.md) i [lista zmian](../CHANGELOG.md)
+opisują zakres. Osobnym etapem pozostaje odbiór w grach.
+
+1. Sprawdzić tę samą serię sytuacji w kilku grach. Zmieniać dialog w jednym miejscu,
+   przechodzić z menu do gry, obracać kamerę, zmieniać liczniki i przełączać okna.
+2. Na ręcznie oznaczonych klatkach policzyć czas widoczności poprawnego tłumaczenia
+   w dobrym miejscu, braki, migotanie, kolizje, czas po zniknięciu źródła i p95 opóźnienia.
+   Uwzględnić teksty, które nie pojawiły się ani razu.
+3. Przed włączeniem eksperymentalnej korekty skosu sprawdzić ruchome szyldy.
+   Pełne przekształcenie perspektywiczne i obsługa innych formatów danych gry pozostają otwarte.
+
+## Stan wydania z 10 listopada 2026
 
 Ostatnie wydanie to **0.10.1** (10 listopada 2026, runda 2026-11-09 (13)): wczesny odczyt
 znanego tekstu — napis dla tekstu z cache, słownika albo korpusu ok. 2,5 raza szybciej
@@ -124,9 +139,8 @@ wizualnych na kolejnych grach.
 13. Pilotaż `paragraphCacheKeys` u prawdziwego dostawcy (najpierw PoE2: 21% znaków
     powtórzonych w innych blokach) i decyzja o włączeniu domyślnie — runda 2026-10-06 (3).
 14. Tryb prywatny: czytanie (bez zapisu) tłumaczeń korpusu z wyprzedzeniem z bazy na dysku.
-15. Odświeżenie korpusu po nowym `extract`/`translate` bez restartu aplikacji (dziś plik korpusu
-    jest czytany ponownie dopiero przy przebudowie pipeline'u po zmianie ustawień tłumaczenia albo
-    profilu, a tłumaczenia już odczytane z bazy zostają w pamięci trafień do restartu).
+15. Kreator odświeża korpus i bazę po zamknięciu okna. Pozostaje wykrywanie zmian
+    z osobno uruchomionych poleceń `extract` i `translate`.
 16. Szerokość okna dialogu dla jednowierszowego początku kwestii (geometria bloku z nakładki),
     żeby pełne tłumaczenie od pierwszego odczytu miało docelową liczbę wierszy w trybach z tekstem
     obok oryginału (w trybie zakrywania kwestia czeka na koniec pisania) — rundy 2026-10-06 (4), (6).

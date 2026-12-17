@@ -5,7 +5,23 @@ Lokalny, powtarzalny pomiar rzeczywistej `LiveTranslationSession`: przechwytuje 
 ```
 dotnet run --project tools/GameTranslatorOverlay.SceneReplay -c Release -- --output C:\existing-folder\new-report.jsonl --scenario displayed
 dotnet run --project tools/GameTranslatorOverlay.SceneReplay -c Release -- --output C:\existing-folder\new-report.jsonl --scenario inflight --ocr windows
+dotnet run --project tools/GameTranslatorOverlay.SceneReplay -c Release -- --output C:\existing-folder\saturation.jsonl --scenario saturation
 ```
+
+### Dwa zajęte miejsca w kolejce
+
+`saturation` używa własnego okna, skryptowego OCR oraz Mock z opóźnieniem 2000 ms.
+Najpierw zapamiętuje tłumaczenie Inspect. Zmienia scenę na Archive, a po rezerwacji
+znaków na Garden. Gdy oba zapytania nadal czekają, pokazuje jednocześnie nowy napis
+Copper i znany Inspect w innym wierszu. Przechwytywanie pulpitu jest wyłączone.
+
+Zdarzenie `saturation_known` zapisuje czas od WPF Rendering do pierwszego callbacku
+z przesuniętym Inspect, liczbę zakończonych Mock i sumę aktywnych rezerwacji.
+Wynik pozytywny wymaga `knownWhileFull=true` (tylko jeden zakończony Mock i nadal
+obie rezerwacje Archive oraz Garden), `mixedFinal=true` (oba docelowe napisy po
+odpowiedzi dla Copper), trafienia w cache i czterech zakończonych zapytań bez
+pozostałych rezerwacji. Niespełnienie warunków daje niezerowy kod wyjścia.
+`knownMs` i `finalReadyMs` w podsumowaniu mierzą czas do callbacku sesji.
 
 `displayed` czeka na pokazanie Inspect, zmienia tło i tekst na opis, mierzy usunięcie starego bloku i pojawienie nowego. `inflight` dodatkowo zmienia scenę 250 ms po OCR opisu, podczas symulowanego opóźnienia tłumacza. Śledzi, czy spóźniony opis trafia do callbacków. Każdy wariant obserwuje jeszcze 3 s po docelowym wyniku.
 
@@ -538,6 +554,10 @@ Oba scenariusze odrzucają `--provider-delay-ms`, `--phase-ms` i `--ocr-delay-ms
 w nich z `RequireGameVisible = false` (jak we wszystkich powtórkach na własnym oknie, które nie
 jest na pierwszym planie) — bramki „gra w tle” powtórki nie sprawdzają.
 
+- `window-only` zaczyna od czarnego okna z wyłączonym WGC i ograniczeniem odczytu do okna gry.
+  Po dwóch sekundach pojawia się tekst. Sprawdzamy wznowienie tłumaczenia bez klatek z pulpitu
+  ani ostrzeżenia o ich użyciu. `resumedMs` mierzy czas od powrotu obrazu do aktualizacji
+  z tłumaczeniem. Niezgodność lub czas od 4000 ms włącznie zwraca kod 4.
 - `black-frame` (`BlackFrameReplay.cs`, Windows OCR, Mock 200 ms): okno z tekstem „Inspect this
   gate” → ok. 2 s całkowicie czarnego kadru → okno z tekstem „Garden clue opens the next door”.
   Oczekiwane: `screenFallbackFrames = 0`, `screenReadingWarning = false`, `readingScreenUpdates = 0`,

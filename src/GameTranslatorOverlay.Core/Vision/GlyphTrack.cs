@@ -37,6 +37,11 @@ public sealed record GlyphTrack(
 
     public double Scale { get; init; } = 1;
 
+    // Nachylenie w pionie względem środka wzorca. Maska i próbki pozostają w jego układzie.
+    public double Tilt { get; init; }
+
+    internal double TiltAt(int x) => Tilt == 0 ? 0 : (x + 0.5 - Width * 0.5) * Tilt;
+
     public double CenterX => OriginX + Width * Step / 2;
 
     public double CenterY => OriginY + Height * Step / 2;
@@ -53,7 +58,8 @@ public sealed record GlyphTrack(
             Scale = Scale * scale,
         };
 
-    public RectPx SearchArea(double maxShift) => WindowBounds.Inflate((int)Math.Ceiling(maxShift + Step) + 1);
+    public RectPx SearchArea(double maxShift) =>
+        WindowBounds.Inflate((int)Math.Ceiling(maxShift + Step + Math.Abs(Tilt) * Width * Step / 2) + 1);
 
     public RectPx SearchArea(double maxShift, double maxScale) =>
         SearchArea(maxShift + Math.Max(0, maxScale - 1) * Math.Max(Width, Height) * Step / 2);
@@ -77,7 +83,9 @@ public readonly record struct GlyphMatch(
     double? LocalContrast = null, float TemplateContrast = 0, bool PartnerIsOutline = false, bool Ambiguous = false,
     double? StaticLocalContrast = null, double Scale = 1)
 {
-    public bool IsStatic => WorkDx == 0 && WorkDy == 0 && Scale == 1;
+    public double? RefinedTilt { get; init; }
+
+    public bool IsStatic => WorkDx == 0 && WorkDy == 0 && Scale == 1 && RefinedTilt is null;
 
     public double AcceptLimit => Math.Max(8.0, Contrast * 0.14);
 
@@ -237,6 +245,68 @@ public static class GlyphTracker
         return current;
     }
 
+    // Po pewnym dopasowaniu translacji i skali sprawdzamy mały pionowy skos.
+    // Zmiana musi poprawiać oba końce napisu, żeby pojedynczy błysk lub zasłonięcie
+    // z jednej strony nie obracały całego tłumaczenia.
+    internal static GlyphMatch RefineTilt(GlyphTrack track, GlyphField field, GlyphMatch match)
+    {
+        if (!match.IsConfident || match.Cost < 2 || track.SkipLeft > 0 || track.SkipRight > 0
+            || track.Width < 100 || track.Height < 16
+            || track.Width < 1.8 * track.Height || track.GlyphPoints.Length < 60
+            || Math.Abs(track.TemplateContrast) < 20) return match;
+
+        var scaled = track.Rescaled(match.Scale);
+        var step = 2.0 / scaled.Width;
+        var limit = Math.Min(0.08, Math.Min(24.0, scaled.Height * 0.4) / scaled.Width);
+        var baseline = Ends(scaled.Tilt, match.WorkDy);
+        if (baseline is not { } before || before.Left < 1 || before.Right < 1) return match;
+        var best = before.Left + before.Right;
+        var tilt = scaled.Tilt;
+        var dy = match.WorkDy;
+        for (var k = -5; k <= 5; k++)
+        {
+            if (k == 0) continue;
+            var candidate = scaled.Tilt + k * step;
+            if (Math.Abs(candidate) > limit) continue;
+            if (Math.Abs(candidate) < step / 2) candidate = 0;
+            for (var y = match.WorkDy - 1; y <= match.WorkDy + 1; y++)
+            {
+                if (Ends(candidate, y) is not { } after || after.Left > before.Left * 0.8
+                    || after.Right > before.Right * 0.8 || after.Left + after.Right >= best) continue;
+                best = after.Left + after.Right;
+                tilt = candidate;
+                dy = y;
+            }
+        }
+        if (tilt == scaled.Tilt) return match;
+        var refined = Probe(scaled with { Tilt = tilt }, field, match.WorkDx, dy, 0, match, match.Scale);
+        return refined is { IsConfident: true } result && result.Cost <= match.Cost * 0.75
+            && match.Cost - result.Cost >= 1.5 ? result with { RefinedTilt = tilt } : match;
+
+        (double Left, double Right)? Ends(double slope, int offset)
+        {
+            var lum = field.Luma;
+            var region = field.Region;
+            double left = 0, right = 0;
+            int leftCount = 0, rightCount = 0;
+            var stride = Math.Max(1, scaled.Points.Length / 512);
+            for (var i = 0; i < scaled.Points.Length; i += stride)
+            {
+                var p = scaled.Points[i];
+                var x = p % scaled.Width;
+                var u = x + 0.5 - scaled.Width * 0.5;
+                if (Math.Abs(u) < scaled.Width / 6.0) continue;
+                var wx = (int)Math.Floor(scaled.OriginX + (x + match.WorkDx + 0.5) * scaled.Step) - field.X;
+                var wy = (int)Math.Floor(scaled.OriginY + (p / scaled.Width + offset + 0.5 + u * slope) * scaled.Step) - field.Y;
+                if ((uint)wx >= (uint)region.Width || (uint)wy >= (uint)region.Height) return null;
+                var cost = Math.Abs(lum[wy * region.Width + wx] - scaled.Values[i]);
+                if (u < 0) { left += cost; leftCount++; }
+                else { right += cost; rightCount++; }
+            }
+            return leftCount >= 16 && rightCount >= 16 ? (left / leftCount, right / rightCount) : null;
+        }
+    }
+
     private static GlyphMatch? Probe(GlyphTrack scaled, GlyphField field, int centerDx, int centerDy, int reach, GlyphMatch reference, double scale)
     {
         if (scaled.Points.Length < 8 || field.Region.Width <= 0 || field.Region.Height <= 0) return null;
@@ -270,7 +340,7 @@ public static class GlyphTracker
         {
             var p = track.Points[k];
             var wx = (int)Math.Floor(track.OriginX + (p % track.Width + 0.5) * track.Step) - regionX;
-            var wy = (int)Math.Floor(track.OriginY + (p / track.Width + 0.5) * track.Step) - regionY;
+            var wy = (int)Math.Floor(track.OriginY + (p / track.Width + 0.5 + track.TiltAt(p % track.Width)) * track.Step) - regionY;
             if ((uint)wx >= (uint)region.Width || (uint)wy >= (uint)region.Height) return track;
             var o = wy * region.Stride + wx * 4;
             values[k] = 0.114f * region.PixelsBgra32[o] + 0.587f * region.PixelsBgra32[o + 1] + 0.299f * region.PixelsBgra32[o + 2];
@@ -301,7 +371,7 @@ public static class GlyphTracker
             var x = p % track.Width + sx;
             var y = p / track.Width + sy;
             var wx = (int)Math.Floor(track.OriginX + (x + 0.5) * track.Step) - regionX;
-            var wy = (int)Math.Floor(track.OriginY + (y + 0.5) * track.Step) - regionY;
+            var wy = (int)Math.Floor(track.OriginY + (y + 0.5 + track.TiltAt(x - sx)) * track.Step) - regionY;
             if ((uint)wx >= (uint)width || (uint)wy >= (uint)height) continue;
             sum += lum[wy * width + wx];
             count++;
@@ -336,7 +406,7 @@ public static class GlyphTracker
             var x = p % track.Width + sx;
             var y = p / track.Width + sy;
             var wx = (int)Math.Floor(track.OriginX + (x + 0.5) * track.Step) - regionX;
-            var wy = (int)Math.Floor(track.OriginY + (y + 0.5) * track.Step) - regionY;
+            var wy = (int)Math.Floor(track.OriginY + (y + 0.5 + track.TiltAt(x - sx)) * track.Step) - regionY;
             if ((uint)wx >= (uint)width || (uint)wy >= (uint)height) return double.MaxValue;
             sum += Math.Abs(lum[wy * width + wx] - track.Values[k]);
             count++;

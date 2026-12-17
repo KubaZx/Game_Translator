@@ -3,6 +3,7 @@ using GameTranslatorOverlay.Core.Corpus;
 using GameTranslatorOverlay.Core.Glossary;
 using GameTranslatorOverlay.Core.Translation;
 using GameTranslatorOverlay.CorpusTool.Translation;
+using GameTranslatorOverlay.Infrastructure.Corpus;
 
 namespace GameTranslatorOverlay.CorpusTool.Tests;
 

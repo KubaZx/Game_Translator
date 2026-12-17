@@ -79,6 +79,19 @@ public sealed class CorpusExtractorTests : IDisposable
     }
 
     [Fact]
+    public void Brak_tekstow_nie_nadpisuje_poprzedniej_listy()
+    {
+        var extractor = new CorpusExtractor(new FakeProcessLister());
+        var original = extractor.Run(Options());
+        var text = File.ReadAllText(original.OutputPath);
+        var serialized = SyntheticUnity.SerializedFile([new SyntheticAsset("Other", [1])]);
+        _temp.WriteFile("Synthetic Game/Game_Data/data.unity3d",
+            SyntheticUnity.Bundle([new SyntheticUnity.BundleFile("resources.assets", serialized)]));
+        Assert.Throws<RefusedException>(() => extractor.Run(Options()));
+        Assert.Equal(text, File.ReadAllText(original.OutputPath));
+    }
+
+    [Fact]
     public void Uruchomiona_gra_blokuje_ekstrakcje()
     {
         var error = Assert.Throws<RefusedException>(() => new CorpusExtractor(new FakeProcessLister("Synthetic Game")).Run(Options()));

@@ -1,4 +1,5 @@
 using GameTranslatorOverlay.Core.Translation;
+using GameTranslatorOverlay.Core.Usage;
 using Microsoft.Extensions.Logging;
 
 namespace GameTranslatorOverlay.Infrastructure.Providers;
@@ -45,11 +46,12 @@ public abstract class LlmTranslationProviderBase(LlmProviderOptions? options, IL
     protected abstract void EnsureConfigured();
 
     /// <summary>Jedno wywołanie modelu: prompt systemowy + wiadomość użytkownika → tekst odpowiedzi.</summary>
-    protected abstract Task<string?> CompleteAsync(string systemPrompt, string userMessage, CancellationToken cancellationToken);
+    protected abstract Task<string?> CompleteAsync(
+        string systemPrompt, string userMessage, Action? beforeSend, CancellationToken cancellationToken);
 
     protected virtual Task<string?> CompleteStreamingAsync(
-        string systemPrompt, string userMessage, LlmTranslationStreamParser stream, CancellationToken cancellationToken) =>
-        CompleteAsync(systemPrompt, userMessage, cancellationToken);
+        string systemPrompt, string userMessage, LlmTranslationStreamParser stream, Action? beforeSend, CancellationToken cancellationToken) =>
+        CompleteAsync(systemPrompt, userMessage, beforeSend, cancellationToken);
 
     public abstract Task<ProviderStatus> TestConnectionAsync(CancellationToken cancellationToken = default);
 
@@ -103,18 +105,19 @@ public abstract class LlmTranslationProviderBase(LlmProviderOptions? options, IL
                     ? PartialResults.Withdraw(chunkOffset + withdrawn)
                     : chunkOffset + index, text);
             results.AddRange(await TranslateChunkAsync(chunk, chunkNotes, systemPrompt, context.RecentExchanges, onChunkTranslation,
-                    cancellationToken)
+                    context.Budget, cancellationToken)
                 .ConfigureAwait(false));
         }
         return results;
     }
 
     private async Task<string?> CompleteChunkAsync(
-        string systemPrompt, string userMessage, int count, Action<int, string>? onTranslation, CancellationToken cancellationToken)
+        string systemPrompt, string userMessage, int count, Action<int, string>? onTranslation, Action? beforeSend,
+        CancellationToken cancellationToken)
     {
         if (onTranslation is null)
         {
-            return await CompleteAsync(systemPrompt, userMessage, cancellationToken).ConfigureAwait(false);
+            return await CompleteAsync(systemPrompt, userMessage, beforeSend, cancellationToken).ConfigureAwait(false);
         }
 
         LlmTranslationStreamParser? stream = null;
@@ -130,22 +133,23 @@ public abstract class LlmTranslationProviderBase(LlmProviderOptions? options, IL
                 stream!.Stop();
             }
         });
-        return await CompleteStreamingAsync(systemPrompt, userMessage, stream, cancellationToken).ConfigureAwait(false);
+        return await CompleteStreamingAsync(systemPrompt, userMessage, stream, beforeSend, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<IReadOnlyList<string>> TranslateChunkAsync(
         string[] chunk, IReadOnlyList<string?>? notes, string systemPrompt, IReadOnlyList<RecentExchange> previousLines,
-        Action<int, string>? onTranslation, CancellationToken cancellationToken, bool allowSplit = true)
+        Action<int, string>? onTranslation, UsageTracker.ApiRequestReservation? budget, CancellationToken cancellationToken, bool split = false)
     {
+        var beforeSend = budget?.ForRequest(chunk.Sum(static t => t.Length), repeat: split);
         var content = await CompleteChunkAsync(systemPrompt, LlmTranslationPrompt.BuildUserMessage(chunk, previousLines, notes),
-                chunk.Length, onTranslation, cancellationToken)
+                chunk.Length, onTranslation, beforeSend, cancellationToken)
             .ConfigureAwait(false);
         if (LlmTranslationPrompt.ParseTranslations(content, chunk.Length) is { } parsed)
         {
             return parsed;
         }
 
-        if (chunk.Length == 1 || (!allowSplit && chunk.Length > Math.Max(1, Options.MaxIndividualFallback)))
+        if (chunk.Length == 1 || (split && chunk.Length > Math.Max(1, Options.MaxIndividualFallback)))
         {
             throw UnreadableResponse(chunk.Length);
         }
@@ -157,10 +161,10 @@ public abstract class LlmTranslationProviderBase(LlmProviderOptions? options, IL
                 Name, chunk.Length);
             var half = chunk.Length / 2;
             var first = await TranslateChunkAsync(chunk[..half], notes?.Take(half).ToList(), systemPrompt, previousLines, null,
-                    cancellationToken, allowSplit: false)
+                    budget, cancellationToken, split: true)
                 .ConfigureAwait(false);
             var second = await TranslateChunkAsync(chunk[half..], notes?.Skip(half).ToList(), systemPrompt, previousLines, null,
-                    cancellationToken, allowSplit: false)
+                    budget, cancellationToken, split: true)
                 .ConfigureAwait(false);
             return [.. first, .. second];
         }
@@ -174,7 +178,8 @@ public abstract class LlmTranslationProviderBase(LlmProviderOptions? options, IL
         {
             var text = chunk[i];
             IReadOnlyList<string?>? note = notes is not null ? [notes[i]] : null;
-            var single = await CompleteAsync(systemPrompt, LlmTranslationPrompt.BuildUserMessage([text], previousLines, note), cancellationToken)
+            var single = await CompleteAsync(systemPrompt, LlmTranslationPrompt.BuildUserMessage([text], previousLines, note),
+                    budget?.ForRequest(text.Length, repeat: true), cancellationToken)
                 .ConfigureAwait(false);
             if (LlmTranslationPrompt.ParseTranslations(single, 1) is { } parsedSingle)
             {

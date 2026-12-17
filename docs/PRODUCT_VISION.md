@@ -20,8 +20,8 @@ potwierdzonej zgodności z każdą grą.
 - Dla graczy budujących własny słownik i poprawiających nazwy lub sformułowania.
 
 Aplikacja jest portable dla Windows 10 2004+ i Windows 11. Wydanie zawiera .NET;
-nie wymaga Pythona, CUDA ani lokalnego modelu AI. Narzędzia deweloperskie, w tym narzędzie
-korpusu gry, nie są w paczce — uruchamia się je ze źródeł (.NET 10 SDK).
+nie wymaga Pythona, CUDA ani lokalnego modelu AI. W paczce 0.11.0 jest też osobny czytnik korpusu gry.
+Pozostałe narzędzia deweloperskie uruchamia się ze źródeł (.NET 10 SDK).
 
 ## Co działa obecnie
 
@@ -31,7 +31,8 @@ korpusu gry, nie są w paczce — uruchamia się je ze źródeł (.NET 10 SDK).
 | Automatyczny live | obserwacja wybranego okna, OCR zmian i okresowe ponowne sprawdzanie; start/stop skrótem Ctrl+Shift+L na aktywnej grze; stary napis znika razem z oryginałem, także na teksturowanym tle (porównanie pikseli pola z ostatnim odczytem) |
 | Komunikaty w grze | brak klucza, limit, brak sieci, Cache-only, start/stop live, gra na pełnym ekranie (zalecane okno bez ramki) — krótki pasek w nakładce, bez tekstu z ekranu |
 | Prezentacja | bloki przy oryginale (pod tekstem albo zakrywające go), albo pasek napisów na dole; w live w trybie zakrywania napis w stylu gry: litery oryginału wypełniane tłem z otoczenia, polski tekst z kolorem, konturem, cieniem, wysokością liter i linią bazową napisu gry, krój z profilu (Escape Academy: dołączony Lexend Deca) |
-| Korpus gry | osobne narzędzie offline czyta teksty z plików gry według recepty w profilu (dziś Escape Academy) i może je przetłumaczyć z wyprzedzeniem do lokalnej bazy; aplikacja przyciąga do nich odczyty OCR (pomyłki OCR, inne zawinięcie, początek kwestii dialogu), odrzuca śmieci OCR i w trybie zakrywania czeka z kwestią pisaną literami do jej końca |
+| Dopasowanie do gry | na podglądzie okna gracz wskazuje strefy menu, dialogów, interfejsu i napisów w świecie oraz miejsca do pozostawienia bez zmian. Układ można zapisać osobno dla każdego procesu |
+| Korpus gry | kreator **Przygotuj grę** uruchamia osobne narzędzie offline, które czyta teksty z plików gry według recepty w profilu (dziś Escape Academy) i może je przetłumaczyć z wyprzedzeniem do lokalnej bazy; aplikacja przyciąga do nich odczyty OCR (pomyłki OCR, inne zawinięcie, początek kwestii dialogu), odrzuca śmieci OCR i w trybie zakrywania czeka z kwestią pisaną literami do jej końca |
 | Dostawcy tłumaczeń | DeepL, Azure AI Translator, Google, Claude, serwer LLM zgodny z OpenAI (także lokalny; gotowy adres DeepSeek bez rozumowania), Mock |
 | Własne słownictwo | edycja słownika, ręczne poprawki, import i eksport; terminy wewnątrz zdań (glosariusz DeepL, podpowiedzi dla modeli językowych), liczba mnoga, zakres „Etykieta” |
 | Spójność dialogu | kontekst poprzednich linii; modele językowe widzą swoje wcześniejsze tłumaczenia i płeć postaci gracza |

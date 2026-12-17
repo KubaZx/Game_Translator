@@ -19,7 +19,7 @@ public sealed class LiveReadingStabilizer
     public const double PlausibleLetterShare = 0.5;
     private readonly Dictionary<string, (string Displayed, string Candidate)> _pending = new(StringComparer.Ordinal);
 
-    public LiveReadingDecision Observe(string key, string displayed, string candidate)
+    public LiveReadingDecision Observe(string key, string displayed, string candidate, bool fullFieldChanged = false)
     {
         displayed = TextNormalizer.Normalize(displayed);
         candidate = TextNormalizer.Normalize(candidate);
@@ -34,18 +34,21 @@ public sealed class LiveReadingStabilizer
         var displayedQuality = ReadingQuality.Score(displayed);
         // An obvious whole-word crop must not masquerade as an entirely new short
         // sentence. A materially cleaner reading can still correct an old bad OCR.
-        if (candidateQuality <= displayedQuality + QualityTolerance && IsWholeWordFragment(candidate, displayed))
+        var fragment = IsWholeWordFragment(candidate, displayed);
+        var verifyFragment = fragment && candidateQuality >= CleanQuality &&
+            (fullFieldChanged || ContainsNegation(displayed) != ContainsNegation(candidate));
+        if (candidateQuality <= displayedQuality + QualityTolerance && fragment && !verifyFragment)
         {
             Reset(key);
             return LiveReadingDecision.Keep;
         }
         // Preserve immediate admission of a clearly different, clean new sentence.
-        if (similarity < SimilarityThreshold && candidateQuality >= CleanQuality)
+        if (!verifyFragment && similarity < SimilarityThreshold && candidateQuality >= CleanQuality)
         {
             Reset(key);
             return LiveReadingDecision.Replace;
         }
-        if (!CanReplace(candidate, displayed, similarity, candidateQuality, displayedQuality))
+        if (!verifyFragment && !CanReplace(candidate, displayed, similarity, candidateQuality, displayedQuality))
         {
             Reset(key);
             return LiveReadingDecision.Keep;
@@ -93,14 +96,32 @@ public sealed class LiveReadingStabilizer
         candidate = TextNormalizer.Normalize(candidate);
         if (candidate.Length == 0 || displayed.Length == 0) return false;
         if (string.Equals(candidate, displayed, StringComparison.OrdinalIgnoreCase)) return true;
-        if (TextSimilarity.Ratio(candidate, displayed) < SameTextSimilarity || IsWholeWordFragment(candidate, displayed)) return false;
-        var candidateDigits = new string(candidate.Where(char.IsDigit).ToArray());
-        var displayedDigits = new string(displayed.Where(char.IsDigit).ToArray());
-        if (candidateDigits == displayedDigits) return true;
-        var sameLetters = string.Equals(new string(candidate.Where(char.IsLetter).ToArray()),
-            new string(displayed.Where(char.IsLetter).ToArray()), StringComparison.OrdinalIgnoreCase);
-        return !sameLetters && (candidateDigits.Length == 0 || displayedDigits.Length == 0);
+        // A tracking match proves location only. Permit OCR confusions inside
+        // words, never edits to a value, a key binding or an entire word.
+        if (candidate.Length != displayed.Length || TextSimilarity.Ratio(candidate, displayed) < SameTextSimilarity) return false;
+        var inKey = false;
+        for (var i = 0; i < displayed.Length; i++)
+        {
+            var a = char.ToUpperInvariant(displayed[i]);
+            var b = char.ToUpperInvariant(candidate[i]);
+            if (a is '[' or '<' or '(') inKey = true;
+            if (a is ']' or '>' or ')') inKey = false;
+            if (a == b) continue;
+            if (inKey || !Confusable(a, b) || !(InWord(displayed, i) || InWord(candidate, i))) return false;
+            if (char.IsDigit(a) && !InWord(displayed, i) || char.IsDigit(b) && !InWord(candidate, i)) return false;
+        }
+        return true;
+
+        static bool InWord(string s, int i) =>
+            i > 0 && char.IsLetter(s[i - 1]) || i + 1 < s.Length && char.IsLetter(s[i + 1]);
+        static bool Confusable(char a, char b) =>
+            (a, b) is ('O', '0') or ('0', 'O') or ('I', 'L') or ('L', 'I');
     }
+
+    private static bool ContainsNegation(string text) =>
+        text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(static token =>
+            token.Trim('.', ',', '!', '?').Replace('’', '\'').ToLowerInvariant() is
+                "not" or "never" or "no" or "don't" or "can't" or "cannot" or "won't" or "nie");
 
     public void Reset(string key) => _pending.Remove(key);
     public void Clear() => _pending.Clear();

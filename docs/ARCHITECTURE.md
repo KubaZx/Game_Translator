@@ -9,8 +9,8 @@ ingerencji w grę. Decyzje technologiczne (i ich uzasadnienia) są w
 
 Rozwiązanie (`GameTranslatorOverlay.slnx`) składa się z trzech projektów produkcyjnych
 i trzech testowych; osobne projekty w `tools/` służą do lokalnej diagnostyki, ewaluacji
-i pracy offline na korpusie gry (ADR-014), a `benchmarks/` do pomiarów wydajności. Narzędzia
-nie wchodzą do paczki aplikacji:
+i pracy offline na korpusie gry (ADR-014), a `benchmarks/` do pomiarów wydajności.
+Od 0.11.0 w paczce jest też osobny czytnik `CorpusTool`. Pozostałe narzędzia są deweloperskie.
 
 ```
 src/
@@ -452,8 +452,10 @@ rdzeń aplikacji jest uniwersalny. Konwencja pól: camelCase.
 - `corpus` (opcjonalne): recepta korpusu dla narzędzia `CorpusTool` — rodzina formatów
   (`format`, np. `unity-textasset`), kontener i plik w folderze gry oraz źródła z wzorcami nazw,
   parserem (`csv`, `srt`) i rodzajem tekstu (`ui`, `dialog`, `subtitle`). Opis pól:
-  [README narzędzia](../tools/GameTranslatorOverlay.CorpusTool/README.md). Aplikacja receptę tylko
-  waliduje; plików gry nie otwiera.
+  [README narzędzia](../tools/GameTranslatorOverlay.CorpusTool/README.md). Aplikacja sprawdza
+  receptę z zestawu i może uruchomić czytnik w osobnym procesie. Nie otwiera plików gry.
+  Planowanie, wycena i zapis korzystają z tych samych klas w `Infrastructure/Corpus`
+  w kreatorze WPF i narzędziu CLI.
 - `minAppVersion` (SemVer, np. `0.2.2`; przyrostek `-beta` jest pomijany): profil wymagający
   nowszej aplikacji nie jest wczytywany, a problem trafia do logu.
 

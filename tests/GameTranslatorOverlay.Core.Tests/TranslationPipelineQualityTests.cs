@@ -48,6 +48,63 @@ public class TranslationPipelineQualityTests
 
     private const string Gold = "You have 150 gold.";
 
+    [Theory]
+    [InlineData("Damage +20%", "Obrażenia -20%", TranslationQualityFlags.NumbersChanged)]
+    [InlineData("Gain 5 gold and 5 keys", "Zyskaj 5 monet i klucze", TranslationQualityFlags.NumbersChanged)]
+    [InlineData("Press [X] to open", "Naciśnij [Y], aby otworzyć", TranslationQualityFlags.KeysChanged)]
+    public async Task Krytyczny_blad_zostawia_oryginal_bez_utrwalania_i_petli_platnych_powtorzen(
+        string source, string invalid, TranslationQualityFlags flag)
+    {
+        var provider = new RetryableScriptedProvider((_, _) => invalid);
+        var (pipeline, cache, usage) = Create(provider);
+        foreach (var _ in Enumerable.Range(0, 3))
+        {
+            var result = Assert.Single(await pipeline.TranslateAsync([source], "en", "pl"));
+            Assert.Equal(source, result.TranslatedText);
+            Assert.Equal(flag, result.QualityIssues);
+        }
+        Assert.Null(await cache.LookupAsync(source, "en", "pl", ""));
+        Assert.Equal(2, provider.CallCount);
+        Assert.Equal(1, usage.QualityIssues.Total);
+        await cache.SaveManualCorrectionAsync(new NewCacheEntry(source, source, "en", "pl", "Korekta", "manual"));
+        Assert.Equal("Korekta", (await pipeline.TranslateAsync([source], "en", "pl"))[0].TranslatedText);
+    }
+
+    [Fact]
+    public async Task Zla_ikona_w_starym_cache_nie_trafia_na_ekran_takze_przy_braku_sieci()
+    {
+        const string text = "Press [X]";
+        var provider = new ScriptedProvider((_, _) => "Naciśnij [X]");
+        var (pipeline, cache, _) = Create(provider, new TranslationPipelineOptions { CacheOnlyMode = true });
+        await cache.StoreAsync(new NewCacheEntry(text, text, "en", "pl", "Naciśnij [Y]", "LLM"));
+        Assert.Equal(text, (await pipeline.TranslateLocalAsync([text], "en", "pl"))[0]!.TranslatedText);
+        pipeline.Options.CacheOnlyMode = false;
+        Assert.Null((await pipeline.TranslateLocalAsync([text], "en", "pl"))[0]);
+        var replacement = Assert.Single(await pipeline.TranslateAsync([text], "en", "pl"));
+        Assert.Equal("Naciśnij [X]", replacement.TranslatedText);
+        Assert.Equal(1, provider.CallCount);
+    }
+
+    [Fact]
+    public async Task Etykieta_zalezna_od_gry_ma_wlasna_wersje_i_nadal_uznaje_reczna_korekte()
+    {
+        var cache = new InMemoryTranslationCache();
+        var provider = new ScriptedProvider((source, call) => source == "Charge" ? call == 1 ? "Szarża" : "Naładuj" : "Ustawienia");
+        TranslationPipeline Game(string game) => new(new GlossaryService(), cache, provider, new UsageTracker(),
+            new TranslationPipelineOptions { GameProfile = game });
+        var a = Game("fantasy");
+        var b = Game("space");
+        await cache.StoreAsync(new NewCacheEntry("Charge", "Charge", "en", "pl", "Ładunek", "LLM"));
+        Assert.Equal("Szarża", (await a.TranslateAsync(["Charge", "Settings"], "en", "pl"))[0].TranslatedText);
+        var second = await b.TranslateAsync(["Charge", "Settings"], "en", "pl");
+        Assert.Equal("Naładuj", second[0].TranslatedText);
+        Assert.Equal(TranslationOrigin.Cache, second[1].Origin);
+        Assert.Equal("Szarża", (await a.TranslateLocalAsync(["Charge"], "en", "pl"))[0]!.TranslatedText);
+        await cache.SaveManualCorrectionAsync(new NewCacheEntry("Charge", "Charge", "en", "pl", "Ręczna", "manual"));
+        Assert.Equal("Ręczna", (await b.TranslateAsync(["Charge"], "en", "pl"))[0].TranslatedText);
+        Assert.Equal(2, provider.CallCount);
+    }
+
     [Fact]
     public async Task Pusty_wynik_nie_trafia_do_cache_i_liczy_sie_jako_blad()
     {

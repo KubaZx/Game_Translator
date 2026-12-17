@@ -1,65 +1,24 @@
 # Instrukcja użytkownika — GameTranslatorOverlay
 
-GameTranslatorOverlay tłumaczy na żywo angielski tekst z gier na polski. Działa jak
-zewnętrzna nakładka: przechwytuje obraz, rozpoznaje tekst systemowym OCR Windows
-i wyświetla tłumaczenie nad grą — **nie dotykając plików ani procesu gry**. Pliki gry
-(tylko do odczytu, przy wyłączonej grze) może czytać wyłącznie osobne, opcjonalne narzędzie
-`CorpusTool`, które uruchamiasz sam — patrz [Spolszczenie z wyprzedzeniem](#spolszczenie-z-wyprzedzeniem-korpus-gry).
+Instrukcja opisuje **wersję przedpremierową 0.11.0**. Zmiany w poprzednich wersjach opisuje
+[historia zmian](https://github.com/KubaZx/Game_Translator/blob/main/CHANGELOG.md).
 
-Projekt jest przeznaczony do różnych gier; nie wymaga profilu konkretnego tytułu.
-Instrukcja opisuje wydanie 0.10.1 — szczegóły w
-[historii zmian](https://github.com/KubaZx/Game_Translator/blob/main/CHANGELOG.md).
+GameTranslatorOverlay rozpoznaje tekst w obrazie gry za pomocą systemowego OCR Windows
+i pokazuje tłumaczenie w osobnym oknie nad grą. Do zwykłej gry wystarczy wskazać okno.
+Profil gry jest opcjonalny.
 
-**Nowe w 0.10.1:** tekst, który program już zna, pojawia się około 2,5 raza szybciej, a nowy
-tekst wskakujący po chwili spokoju czeka krócej ([opis](#tryb-live-automatyczny)).
-
-**W 0.10.0** (w skrócie):
-
-- **gra w tle = pauza**: po przejściu do innego okna live wstrzymuje czytanie i chowa napisy,
-  a czarny ekran gry nie powoduje już czytania innych okien ([opis](#tryb-live-automatyczny)),
-- **błąd dostawcy wstrzymuje zapytania** zamiast je powtarzać, a **limit znaków na sesję**
-  ustawiasz w oknie ([opis](#hamulce-kosztów)),
-- **skrót live na nieznanym oknie** wymaga drugiego wciśnięcia
-  ([opis](#start-i-stop-live-skrótem-ctrlshiftl)),
-- **uszkodzone ustawienia, słownik i baza tłumaczeń** nie przepadają po cichu
-  ([opis](#słownik-i-dane)),
-- program ma **licencję MIT**.
-
-**W 0.9.0**:
-
-- **„Popraw” od razu** — poprawka z panelu wyniku albo z listy ostrzeżeń zmienia napis nad grą
-  w trakcie live bez czekania ([opis](#kontrola-jakości-tłumaczeń)),
-- **napisy wracają po ułamku sekundy po zmianie ustawień**, która przerwała tłumaczenie w toku, a start live nie
-  przycina okna,
-- **napis zgubiony w ruchu kamery** jest odczytywany lokalnie w przewidywanym miejscu i zostaje,
-  jeśli to ten sam tekst ([opis](#tryb-live-automatyczny)),
-- **pełny edytor własnego profilu** i **kopia profilu z zestawu** ([opis](#własne-profile-gier)).
-
-**W 0.8.0**:
-
-- **własny profil gry z okna** — karta **Profil tej gry** w sekcji **Gra**
-  ([opis](#własne-profile-gier)),
-- **zmiana skrótów w oknie** — **O programie → Skróty klawiszowe** ([opis](#skróty)),
-- **ostrzeżenia kontroli jakości** widać w oknie, w panelu wyniku i w dymkach nakładki
-  ([opis](#kontrola-jakości-tłumaczeń)),
-- **pierwsze linie od razu** przy modelach językowych (Claude, serwer zgodny z OpenAI) — gotowe
-  linie trafiają nad grę, zanim model skończy całą odpowiedź ([opis](#strumieniowanie-odpowiedzi-modeli)),
-- ciemne napisy na jasnych tabliczkach z ramką dostają poprawny kolor i zakrycie, a napis jadący
-  z kamerą nie gubi się przy gwałtownym skoku obrazu.
-
-Poprzednie wydanie (0.7.0) przyniosło nowe okno aplikacji, ikony klawiszy w polskim zdaniu,
-imię mówiącego w kroju gry i śledzenie napisów w ruchu kamery we wszystkich trybach.
-
-Wydanie 0.7 autor sprawdził ręcznie w grze — da się wygodnie grać. Zmian z 0.8.0, 0.9.0 i 0.10.0 w grze
-na żywo jeszcze nie oglądano: nakładkę sprawdzono na klatkach 4K i nagraniach z Escape Academy
-(narzędzia OverlayPreview i MotionLab), zachowanie w powtórkach syntetycznych (SceneReplay), a okno
-aplikacji na renderach (UiPreview). Uwagi z gry zgłaszaj
-według [ostatniej sekcji](#jak-zgłosić-problem-jakości).
+- Jeśli napisy nachodzą na przyciski lub ruszają się razem z tłem, wybierz
+  [Dopasuj do gry](#dopasuj-do-gry).
+- Aby wykluczyć obraz pulpitu z live, włącz **Pulpit → Live tylko z okna gry**.
+- Jeśli chcesz mieć teksty gotowe przed rozgrywką, otwórz
+  [Przygotuj grę](#przygotuj-grę-w-aplikacji). Odczyt plików obsługuje obecnie Escape Academy.
+  W pozostałych grach nadal działa tłumaczenie z obrazu.
 
 ## Instalacja
 
-1. Rozpakuj archiwum `GameTranslatorOverlay-vX.Y.Z-win-x64.zip` do dowolnego folderu.
-2. Uruchom `GameTranslatorOverlay.exe`. Środowisko .NET jest w paczce; nie musisz instalować Pythona ani lokalnych modeli AI.
+1. Rozpakuj całe archiwum `GameTranslatorOverlay-vX.Y.Z-win-x64.zip` do folderu poza
+   katalogiem instalacji gry. Zostaw podfolder `CorpusTool` przy pliku wykonywalnym aplikacji.
+2. Uruchom `GameTranslatorOverlay.exe`. Paczka zawiera środowisko .NET.
 3. Wymagania: Windows 10 (2004+) lub Windows 11 oraz **pakiet językowy Windows dla języka
    gry** (dla angielskiego: *Ustawienia → Czas i język → Język i region → Dodaj język →
    English (United States)*). Status OCR widać w sekcji **Gra** pod podglądem okna.
@@ -70,9 +29,9 @@ Okno ma po lewej sześć sekcji; przełączasz je kliknięciem, a zmiany ustawie
 
 | Sekcja | Co tam jest |
 |---|---|
-| **Pulpit** | wybrana gra, duży przycisk **Start live** / **Stop live**, przełączniki **Cache-only**, **Prywatny** i **Komunikaty w nakładce**, kafelki „Przetłumacz region” i „Ukryj / pokaż nakładkę”, liczniki sesji (w tym **Ostrzeżenia jakości** i **Ponowienia**) i ostatni wynik |
-| **Gra** | lista **Uruchomione okna** (kliknij okno gry), **Odśwież**, karta **Profil tej gry**, **Podgląd okna** i **Test OCR** — co widzi tłumacz; obraz zostaje na komputerze |
-| **Tłumaczenie** | języki, dostawca tłumaczeń (karty) z kluczem API i — przy modelach językowych — przełącznikiem **Pierwsze linie od razu**, **Profil gry** i **Postać gracza** |
+| **Pulpit** | wybrana gra, **Start live** / **Stop live**, **Cache-only**, **Prywatny**, **Live tylko z okna gry**, **Komunikaty w nakładce**, skróty do tłumaczenia regionu i ukrywania nakładki, liczniki sesji i ostatni wynik |
+| **Gra** | lista **Uruchomione okna**, **Odśwież**, karta **Profil tej gry**, **Dopasuj do gry**, **Przygotuj grę**, **Podgląd okna** i **Test OCR** |
+| **Tłumaczenie** | języki, dostawca, klucz API, limit znaków, **Pierwsze linie od razu** dla modeli językowych, **Profil gry**, przypięcie profilu, **Przygotuj grę** i **Postać gracza** |
 | **Wygląd nakładki** | **Położenie dymków**, **Wyświetlanie w trybie live**, **Tło dymków**, **Znacznik ostrzeżeń w nakładce**, **Wyświetlanie wyniku**, **Krój czcionki** i **Rozmiar czcionki** |
 | **Dane i słownik** | **Słownik…**, **Ostatnie ostrzeżenia**, cache tłumaczeń (eksport, import, czyszczenie), szybkość i folder danych |
 | **O programie** | wersja, zastrzeżenie, prywatność i skróty klawiszowe (z edycją) |
@@ -92,8 +51,8 @@ DPAPI. Po wpisaniu klucza kliknij **Zapisz klucz**, a potem **Testuj**.
 
 | Dostawca | Kiedy wybrać | Co przygotować |
 |---|---|---|
-| **DeepL** | domyślny, dobra jakość EN→PL | klucz DeepL API (darmowy kończy się na `:fx`, 500 tys. znaków/mies.) |
-| **Azure AI Translator** | najwięcej darmowych znaków | klucz zasobu Translator (plan F0: 2 mln znaków/mies.) i region, np. `westeurope` (puste dla zasobu globalnego) |
+| **DeepL** | domyślny dostawca EN→PL | klucz DeepL API |
+| **Azure AI Translator** | dla użytkowników Azure | klucz zasobu Translator i region, np. `westeurope` (puste dla zasobu globalnego) |
 | **Google Cloud Translation** | alternatywa dla DeepL | klucz API projektu z włączonym Cloud Translation API |
 | **Model językowy (OpenAI / Ollama / LM Studio…)** | tłumaczenie z kontekstem gry; lokalnie — bez internetu | adres serwera i nazwa modelu; klucz tylko dla usług w chmurze |
 | **Claude (Anthropic)** | tłumaczenie z kontekstem gry przez Claude | klucz z console.anthropic.com; model domyślny `claude-opus-5-5` |
@@ -263,13 +222,16 @@ wstrzymuje czytanie, chowa napisy i pokazuje „Live wstrzymany — gra w tle”
 wznawia się sam i od razu czyta ekran od nowa. Okno na drugim monitorze niczego nie wstrzymuje.
 Żeby oglądać zmiany wyglądu nakładki na żywo, trzymaj okno tłumacza obok gry, nie na niej.
 
-**Czarny ekran i zrzut ekranu.** Ciemny albo jednolity kadr (ekran ładowania, przejście sceny)
-to dla programu obraz gry — napisy znikają i wracają razem z treścią. Jeśli okna gry naprawdę
-nie da się przechwycić (część gier na wyłącznym pełnym ekranie), program czyta zrzut ekranu
-w miejscu okna gry. Mówi o tym żółty znacznik „⚠ Czytam zrzut ekranu…” pod statusem live
-i komunikat nad grą: w zrzucie widać też okna leżące nad grą, więc mogą zostać przetłumaczone.
-Zrzutu program nie robi, gdy gra jest zasłonięta, i co 10 s sprawdza, czy zwykłe przechwytywanie
-wróciło.
+**Live tylko z okna gry.** Ten przełącznik znajdziesz na **Pulpicie**. Po włączeniu live
+korzysta z obrazu okna przez PrintWindow lub Windows Graphics Capture. Gdy zabraknie takiej
+klatki, ukryje napisy i poczeka na obraz okna. Jeśli widzisz ten komunikat stale, przełącz grę
+na okno bez ramki. Przełącznik dotyczy tylko live. Ręczne zaznaczenie regionu nadal obejmuje
+wszystko, co widać w zaznaczonym prostokącie.
+
+**Przy ustawieniach domyślnych** aplikacja może porównać obraz okna ze zrzutem ekranu.
+Gdy przechwytywanie okna zawiedzie, może też użyć takiego zrzutu jako źródła obrazu gry.
+Żółty znacznik „⚠ Czytam zrzut ekranu…” ostrzega, że do OCR mogą trafić powiadomienia
+i inne okna nad grą. Samo włączenie trybu prywatnego nie zmienia źródła obrazu.
 
 **Błędy.** Pojedynczy błąd pomija klatkę. Live zatrzymuje się dopiero po 10 s nieprzerwanych
 błędów i podaje powód nad grą i w zasobniku (zamknięte okno gry, brak obrazu, brak pakietu
@@ -283,20 +245,43 @@ w miejscu. Zmiana ustawień tłumaczenia w trakcie live (dostawca, słownik, pro
 tłumaczenie; jeśli przerwała tłumaczenie w toku, ekran jest odczytany od nowa po ułamku sekundy,
 a w innym razie nowe ustawienia działają od kolejnej zmiany obrazu (najpóźniej po 4 s).
 
-Jeżeli aplikacja rozpozna profil gry (z zestawu albo własny), może dobrać go do wybranego okna.
-Pozostałe gry działają na ustawieniach ogólnych. Profil PoE2 w zestawie jest
-opcjonalnym dodatkiem ze słownikiem terminów. Profil Escape Academy rozpoznaje grę po nazwie
-procesu (`Escape Academy.exe`; bez zmiany ustawień OCR), wskazuje krój napisów (Lexend Deca)
-i zawiera receptę korpusu dla narzędzia `CorpusTool`; samej recepty aplikacja nie używa.
+### Dopasuj do gry
+
+1. Zatrzymaj live. Zostaw w grze na ekranie elementy, które chcesz oznaczyć.
+2. W sekcji **Gra** wybierz okno, a następnie **Dopasuj do gry**. Aplikacja pobierze jeden
+   obraz okna i przeanalizuje go lokalnie. Gdy podgląd jest niedostępny, spróbuj trybu okna
+   bez ramki. Edytor wymaga obrazu z PrintWindow.
+3. Sprawdź propozycję OCR lub wybierz rodzaj obszaru i przeciągnij myszą po podglądzie.
+   **Zaproponuj układ** zastępuje bieżącą listę propozycją, jeśli udało się ją utworzyć.
+   Prawy przycisk usuwa zaznaczenie pod kursorem. **Cofnij** odwraca ostatnią zmianę.
+4. Kliknij **Zapisz układ** i uruchom live. Możesz ustawić do 32 obszarów. Aby wrócić do
+   ustawień automatycznych, wybierz **Wyczyść**, a następnie **Zapisz układ**.
+
+| Rodzaj | Działanie w live |
+|---|---|
+| **Chroń obszar** | Pomija wiersze OCR przecinające prostokąt. Przydaje się przy ikonach i przyciskach. |
+| **Stały interfejs** | Utrzymuje położenie tekstu interfejsu przy ruchu kamery. |
+| **Dialog** | Przy zmianie wewnątrz dymka rozszerza odczyt na cały obszar i utrzymuje jego pozycję. |
+| **Napis w świecie** | Pozwala śledzić tekst wraz z ruchem kamery, np. na tabliczce. |
+| **Menu** | Rozdziela wiersze na osobne pozycje i utrzymuje je na miejscu. |
+
+Układ jest przypisany do nazwy procesu gry, niezależnie od profilu. Współrzędne są względne
+wobec okna. Po zmianie proporcji obrazu lub skali interfejsu sprawdź pozycje ponownie.
+W trybie prywatnym **Zastosuj na sesję** zachowuje zmiany wyłącznie w pamięci, do wyłączenia
+trybu albo zamknięcia programu. **Chroń obszar** działa po OCR i nie zapewnia poufności.
+Jeżeli czat ma pozostać lokalny, włącz **Cache-only**.
 
 ### Profile gier w zestawie
 
-Profil włącza się sam, gdy zaznaczysz okno gry w sekcji **Gra** albo uruchomisz live skrótem,
-a w polu **Profil gry** jest „— brak profilu (tryb uniwersalny) —” albo profil innej gry z nazwami
-procesów (także własny)
-(np. po Escape Academy wybierasz okno Path of Exile 2). Twój własny profil bez nazw procesów zostaje
-wybrany — wtedy zmieniasz go ręcznie. Gra jest rozpoznawana po nazwie procesu; wielkość liter
-i końcówka `.exe` nie mają znaczenia.
+Gdy wybierasz okno w sekcji **Gra** lub uruchamiasz live, program dopasowuje profil
+po nazwie procesu, pomijając wielkość liter i końcówkę `.exe`. Zachowuje pasujący profil.
+Przy szukaniu nowego preferuje własny profil gracza. Brak dopasowania oznacza przejście
+na ustawienia ogólne, dzięki czemu kolejna gra nie dziedziczy słownika ani korpusu poprzedniej.
+
+Możesz wybrać profil ręcznie dla bieżącego okna. Aby go używać także po zmianie gry, zaznacz
+**Tłumaczenie → Zachowaj wybór przy zmianie gry**. Dotyczy to również wyboru trybu
+uniwersalnego oraz profilu bez przypisanych procesów. Przypięcie dotyczy profilu, a okno do
+przechwytywania nadal wybierasz osobno.
 
 | Profil | Proces gry | Co daje poza rozpoznaniem gry |
 |---|---|---|
@@ -325,17 +310,16 @@ w pliku tylko ruszone pola i nie gubi pól spoza edytora (np. reguł kroju; kome
 ręcznie znikają), a zmiana działa od razu;
 Esc anuluje. Gdy plik zmienił się na dysku od otwarcia edytora, zapis jest przerywany.
 
-Gdy okno ma już profil, karta pokazuje, który i skąd (**z zestawu** albo **własny**) i czy jest
-włączony. Własny profil można **przemianować** (zmienia się tylko jego nazwa; komentarze dopisane
-ręcznie w pliku znikają) albo **usunąć** po potwierdzeniu — znika wyłącznie jego folder w folderze
-danych. Profili z zestawu nie da się zmienić ani usunąć — karta pokazuje ich ustawienia, a **Utwórz
-własną kopię** robi z nich własny profil („X (własny)”, bez recepty korpusu), który od razu się
-włącza, przy autodetekcji wygrywa z oryginałem i korzysta z tych samych tłumaczeń w cache, poprawek
-i korpusu gry co oryginał (pole `basedOn`). W trakcie trybu live karta jest zablokowana
-(przeładowanie profili przerwałoby tłumaczenia w locie), a w **trybie prywatnym** nie da się
-tworzyć, przemianowywać ani kopiować profili ani zapisać w edytorze nazwy, procesów, tytułów okien
-i opisu, bo zapisałyby nazwę gry na dysku — strojenie OCR, kroju, słownika i wykrywania zmian
-działa (to liczby i nazwy wybrane z list).
+Gdy okno ma już profil, karta wskazuje jego pochodzenie i stan. Własny profil można
+przemianować albo usunąć po potwierdzeniu. Zmiana nazwy usuwa ręcznie dopisane komentarze.
+Usunięcie dotyczy tylko folderu danego profilu. Układ z **Dopasuj do gry** jest przypisany do
+procesu, więc usuń go osobno w edytorze układu.
+
+Profile z zestawu są tylko do odczytu. **Utwórz własną kopię** tworzy i aktywuje edytowalny
+profil bez własnej recepty korpusu. Kopia korzysta ze wspólnych tłumaczeń, poprawek i korpusu
+oryginału za pośrednictwem pola `basedOn`. Edycja profili jest zablokowana podczas live.
+W trybie prywatnym nie można tworzyć, przemianowywać i kopiować profili ani zapisać nazwy,
+procesów, tytułów okien lub opisu. Można nadal dostroić OCR, krój, słownik i wykrywanie zmian.
 
 Ręcznie (droga zaawansowana, np. dla reguł kroju): utwórz folder
 `%LOCALAPPDATA%\GameTranslatorOverlay\profiles\<id>\` i zapisz w nim `profile.json`, np.:
@@ -373,9 +357,9 @@ Skrót działa bez przełączania się do okna tłumacza. Gdy live działa, skr�
 4. jeśli nic nie pasuje — komunikat „Przełącz się do gry i wciśnij skrót ponownie.” w pasku
    statusu i w zasobniku.
 
-Gdy wybrano „brak profilu” albo profil innej gry, a gra ma profil, profil włącza się przed startem
-(jak przy kliknięciu okna na liście). Po uruchomieniu aplikacji i po **Odśwież** ostatnia gra jest tylko zaznaczana
-na liście — live nie startuje sam, a profil się nie zmienia.
+Przed startem obowiązują [zasady wyboru profilu](#profile-gier-w-zestawie).
+Po uruchomieniu aplikacji i po **Odśwież** program zaznacza ostatnią grę na liście.
+Samo odświeżenie nie uruchamia live ani nie zmienia profilu.
 
 Menu ikony w zasobniku ma pozycję **▶ Start live na aktywnej grze** (w trakcie sesji
 **⏹ Stop live**); podpowiedź ikony pokazuje „live: włączony / wyłączony”. Gdy skrót udało się
@@ -447,10 +431,9 @@ w oknie aplikacji.
   je poniżej.
 - Do dialogów możesz wybrać **Napisy na dole**. Jest to wspólny pasek świeżych
   tekstów rozpoznanych przez live, bez automatycznego rozpoznawania rodzaju wypowiedzi.
-- W ruchu kamery tłumaczenia jadą za napisami we wszystkich układach. Napis, którego nie da się
-  znaleźć w nowym obrazie (odjechał, zasłonięty, mocno urósł), znika, a nowe tłumaczenie może
-  czekać na OCR i dostawcę — wtedy daj obrazowi na chwilę się zatrzymać.
-- Przy trudnej czcionce lub konkretnym opisie użyj **Ctrl+Shift+T** i zaznacz
+- Program może śledzić tekst poruszający się z kamerą. Jeżeli elementy interfejsu przesuwają
+  się razem z tłem, oznacz odpowiednie obszary w [Dopasuj do gry](#dopasuj-do-gry).
+- Gdy interesuje Cię tylko opis przedmiotu, użyj **Ctrl+Shift+T** i zaznacz
   interesujący fragment. Automatyczne wydzielanie obszaru tooltipu jest w planach.
 
 Stałe menu może pozostać podczas ruchu tła, jeśli obraz pod jego napisami nie zmienił
@@ -551,13 +534,45 @@ Znane ograniczenia (z przeglądu klatek gry i powtórek):
 
 ## Spolszczenie z wyprzedzeniem (korpus gry)
 
-Dla gier offline, których teksty da się bezpiecznie odczytać z plików (dziś: **Escape
-Academy**), możesz raz przygotować lokalny **korpus** — listę angielskich tekstów gry — i od razu
-przetłumaczyć go w całości. W trakcie gry nakładka rozpoznaje wtedy odczyt OCR jako znany tekst
-(także z błędami OCR, innym zawinięciem wierszy albo WIELKIMI LITERAMI) i pokazuje gotowe
-tłumaczenie z lokalnej bazy, bez czekania na dostawcę. Nakładka nadal nie czyta plików gry —
-robi to wyłącznie osobne narzędzie `CorpusTool`, uruchamiane przez Ciebie przy wyłączonej grze
-([ADR-014](https://github.com/KubaZx/Game_Translator/blob/main/docs/TECHNOLOGY_DECISIONS.md)).
+Korpus to lokalna lista tekstów z gry. Z jej pomocą nakładka może dopasować odczyt OCR do
+znanej kwestii, nawet gdy pomyli literę lub gra inaczej podzieli zdanie na wiersze. Przygotowany
+wcześniej przekład trafia do bazy na komputerze. Live nadal rozpoznaje obraz, żeby ustalić,
+kiedy i gdzie wyświetlić tekst. Pliki gry pozostają bez zmian.
+
+### Przygotuj grę w aplikacji
+
+1. **Zatrzymaj live i zamknij grę** wraz z programem uruchamiającym z jej folderu. W sekcji
+   **Tłumaczenie** wybierz **Profil gry → Escape Academy** lub własną kopię tego profilu.
+   Sprawdź języki, dostawcę i limit znaków. Kreator obsługuje DeepL oraz skonfigurowany
+   **Model językowy** zgodny z OpenAI, w tym serwer lokalny.
+2. Kliknij **Przygotuj grę** pod profilem lub w sekcji **Gra**. Kreator korzysta z aktywnego
+   profilu. Wybierz **Wybierz folder i wczytaj** i wskaż lokalny folder instalacji. Osobny
+   proces `CorpusTool` sprawdzi grę i zastąpi listę w folderze danych tłumacza. Pusty wynik
+   nie zastąpi wcześniejszej listy. Gdy już masz listę, kliknij **Użyj zapisanej listy**,
+   aby pominąć odczyt plików gry.
+3. Na pierwszą próbę wybierz **Menu i interfejs**, wpisz np. **20** w polu **Maks. tekstów**
+   i kliknij **Przelicz**. Możesz też wybrać **Dialogi**, **Napisy** lub **Wszystkie teksty**.
+   Puste pole limitu obejmuje cały wybrany zakres. Sprawdź liczbę tekstów, znaków i partii
+   pozostałych po uwzględnieniu pamięci tłumaczeń i słownika. **Wycena odbywa się lokalnie**.
+4. Sprawdź odbiorcę, podany koszt i aktualny cennik konta. Jeśli chcesz zlecić tłumaczenie,
+   zaznacz zgodę i kliknij **Przetłumacz i zapisz**. Dopiero wtedy aplikacja może wysłać
+   wybrane teksty i kontekst, w tym informacje o scenach i mówcach. Model językowy może też
+   otrzymać pasujące terminy ze słownika. Kreator nie tworzy glosariusza na koncie DeepL.
+5. **Przerwij** zatrzymuje dalszą pracę. Wysłane zapytania mogą zostać rozliczone.
+   Zapisane partie pozostaną w bazie. Aby dokończyć, ponownie przelicz zakres i potwierdź
+   nowy plan. Po zamknięciu kreatora aplikacja odświeży korpus. Uruchom grę i włącz live.
+
+**Koszt jest orientacyjny.** Stawki wbudowane w wycenę DeepL i modelu `deepseek-flash`
+pod adresem `api.deepseek.com` pochodzą z 5 października 2026 r. Dla pozostałych zdalnych
+modeli kreator szacuje tokeny bez kwoty w USD. Dla serwera na tym komputerze zakłada koszt
+0 USD. Sprawdź, czy serwer nie korzysta z płatnej usługi zdalnej. Cennik, kontekst, ponowienia
+i rozdzielenie dużych partii mogą zmienić rachunek. Gdy plan przekracza pozostały limit sesji,
+zmniejsz zakres lub maksymalną liczbę tekstów i kliknij **Przelicz**.
+
+**Cache-only** pozwala wczytać listę lokalnie i obliczyć plan. Blokuje wysyłanie do dostawcy.
+**Tryb prywatny** blokuje cały kreator, ponieważ ten zapisuje teksty na dysku. W trakcie gry
+ten tryb wciąż pozwala dopasować odczyt OCR do wcześniej utworzonej listy, ale nie korzysta
+z tłumaczeń w bazie na dysku.
 
 ### Kiedy korpus ma sens
 
@@ -578,20 +593,24 @@ Zasady narzędzia (ADR-014) są zaszyte w kodzie, bez opcji obejścia:
 - **bez podpisanych i zaszyfrowanych plików** — narzędzie nie ma kodu deszyfrującego,
 - **tylko odczyt** — niczego nie zapisuje w folderze gry; wyniki nie mogą leżeć w folderze gry,
   pod `steamapps\common` ani w bibliotekach Epic i GOG,
-- **bez sieci przy odczycie** — `extract` niczego nie pobiera ani nie wysyła; jedyny ruch
-  sieciowy to tłumaczenie korpusu (`translate`) u dostawcy, którego sam wskażesz,
-- **tylko lokalnie** — korpus i tłumaczenia zostają w folderze danych aplikacji; teksty gier są
-  chronione prawem autorskim, więc nie przenoś ich i nie udostępniaj,
-- **tryb prywatny** — gdy jest włączony w aplikacji, `translate` odmawia pracy, zanim cokolwiek
-  wyśle (przebieg próbny `--dry-run` tylko ostrzega).
+- **bez sieci przy odczycie** — `extract` czyta wskazaną grę lokalnie. Odrębne tłumaczenie
+  może przesłać teksty do wskazanego dostawcy,
+- **lokalne przechowywanie** — zachowaj pliki korpusu i bazy tłumaczeń na własnym komputerze.
 
 Gry, których to nie obejmuje, tłumaczysz jak dotąd — z obrazu.
 
-### Krok po kroku
+### Alternatywnie w PowerShellu
 
-Narzędzie nie jest w paczce aplikacji; uruchamiasz je ze źródeł projektu
-(`git clone https://github.com/KubaZx/Game_Translator`, potrzebny .NET 10 SDK), w PowerShellu
-z folderu repozytorium. Pierwsze `dotnet run` najpierw buduje narzędzie.
+W paczce 0.11.0 narzędzie znajdziesz w `CorpusTool\GameTranslatorOverlay.CorpusTool.exe`.
+W przykładach poniżej możesz zastąpić `dotnet run --project tools/GameTranslatorOverlay.CorpusTool -c Release --`
+przez `.\CorpusTool\GameTranslatorOverlay.CorpusTool.exe` i wykonać polecenia z katalogu paczki.
+Do uruchomienia ze źródeł potrzebujesz .NET 10 SDK i katalogu repozytorium.
+
+**Polecenie `translate` działa osobno od aplikacji.** Bez `--dry-run` może od razu
+zlecić płatne tłumaczenie. Nie przejmuje trybu Cache-only, limitu znaków sesji ani klucza
+z aplikacji. Sprawdza tryb prywatny w pliku ustawień swojego katalogu danych. W tym trybie
+odmówi tłumaczenia, a przy `--dry-run` tylko ostrzeże. Samo `extract` może zapisać korpus
+także przy włączonym trybie prywatnym.
 
 1. **Wyłącz grę** (także jej launcher z folderu gry, jeśli go ma). Gdy gra działa, narzędzie
    kończy się komunikatem „Gra jest uruchomiona (proces: …). Zamknij ją i spróbuj ponownie.”.
@@ -608,36 +627,40 @@ z folderu repozytorium. Pierwsze `dotnet run` najpierw buduje narzędzie.
    lokalne*). Narzędzie wypisuje same liczby (wpisy, unikalne teksty, znaki) i ścieżkę zapisu.
    Korpus trafia do `%LOCALAPPDATA%\GameTranslatorOverlay\corpus\escape-academy.corpus.jsonl`
    (**Dane i słownik** → **Otwórz folder** → `corpus\`) — tylko tam szuka go aplikacja.
-3. **Przetłumacz korpus** u wybranego dostawcy. Klucz podajesz w zmiennej środowiskowej —
-   narzędzie nie czyta kluczy zapisanych w aplikacji. Przykład z DeepSeek bez myślenia: najpierw
-   przebieg próbny (liczba tekstów, znaków i partii oraz szacunek kosztu; nic nie wysyła i nic
-   nie zapisuje do bazy), potem właściwy przebieg:
+3. **Przelicz koszt** w konsoli. Podaj adres serwera i model. Klucz do właściwego przebiegu
+   ustaw w zmiennej środowiskowej `GTO_LLM_KEY` dla bieżącej sesji PowerShell.
+   Narzędzie nie korzysta z klucza aplikacji. Polecenie z `--dry-run` wyświetla liczbę
+   tekstów, znaków i partii bez wysyłania tekstu i bez zapisywania przekładów.
 
    ```powershell
    $env:GTO_LLM_ENDPOINT = "https://api.deepseek.com/v1"
    $env:GTO_LLM_MODEL = "deepseek-flash"
-   $env:GTO_LLM_KEY = "<Twój klucz>"
    dotnet run --project tools/GameTranslatorOverlay.CorpusTool -c Release -- translate `
-     --profile escape-academy --provider llm --dry-run
-   dotnet run --project tools/GameTranslatorOverlay.CorpusTool -c Release -- translate `
-     --profile escape-academy --provider llm --llm-thinking disabled
+     --profile escape-academy --provider llm --dry-run --limit 20
    ```
 
-   Przebieg próbny dla Escape Academy: 7 632 teksty, 248 979 znaków, szacunek DeepSeek bez
-   myślenia ok. 0,12–0,24 USD za całą grę. DeepL: `$env:GTO_DEEPL_KEY = "<Twój klucz>"`
-   i `--provider deepl` (szacunek: ok. połowy miesięcznego limitu API Free; terminy słownika
-   trafiają do glosariusza na koncie DeepL, chyba że dodasz `--no-deepl-glossary`). Lokalny
-   serwer (Ollama, LM Studio): adres `http://localhost…` w `GTO_LLM_ENDPOINT`, bez klucza —
-   szacunek kosztu wynosi wtedy 0.
+   Jeśli akceptujesz koszt i chcesz przesłać pierwsze 20 tekstów do skonfigurowanego
+   serwera, uruchom oddzielne polecenie.
 
-   Przerwany przebieg (Ctrl+C, błąd sieci) dokończysz, uruchamiając to samo polecenie jeszcze
-   raz: zapisane wpisy zostają, a teksty z aktualnym wpisem są pomijane. Twoje ręczne poprawki,
-   wpisy zatwierdzone i słownik zostają nietknięte. Na ekranie są same liczby — teksty gry
-   i tłumaczenia trafiają tylko do lokalnej bazy tłumaczeń (`cache.db` w folderze danych).
+   ```powershell
+   dotnet run --project tools/GameTranslatorOverlay.CorpusTool -c Release -- translate `
+     --profile escape-academy --provider llm --llm-thinking disabled --limit 20
+   ```
+
+   Dla DeepL ustaw `GTO_DEEPL_KEY` i wybierz `--provider deepl`. W wersji konsolowej
+   wyłącz tworzenie glosariusza na koncie DeepL opcją `--no-deepl-glossary`, jeśli tego
+   nie chcesz. Dla serwera lokalnego wpisz jego adres w `GTO_LLM_ENDPOINT` i nazwę
+   modelu w `GTO_LLM_MODEL`.
+
+   Po przerwaniu możesz ponownie przeliczyć plan. Program pomija zapisane, aktualne
+   tłumaczenia. Każde następne uruchomienie z `--limit 20` może więc objąć kolejne
+   20 tekstów. Korekty ręczne, wpisy zatwierdzone i słownik pozostają zachowane.
+   Wyniki trafiają do `cache.db` w folderze danych.
+
 4. **Uruchom aplikację** (jeśli działała — zamknij ją i otwórz ponownie, żeby wczytała korpus
    i nowe wpisy) i wybierz **Escape Academy** w polu **Profil gry**. Przy profilu „— brak profilu
-   (tryb uniwersalny) —” wystarczy zaznaczyć okno gry na liście — profil włączy się sam
-   z komunikatem „Wykryto grę „Escape Academy” — profil włączony automatycznie.”. Po ręcznym
+   (tryb uniwersalny) —” bez przypięcia wystarczy zaznaczyć okno gry na liście.
+   Aplikacja dopasuje profil automatycznie. Po ręcznym
    wyborze profilu pasek stanu pokazuje „Ustawienia zapisane (dostawca: …, profil: Escape
    Academy, korpus: … tekstów).”; liczbę tekstów korpusu zapisuje też log (folder danych →
    `logs\`) przy starcie i przy każdej przebudowie ustawień tłumaczenia. Brak „korpus: …”
@@ -665,8 +688,13 @@ Kody wyjścia: 0 — gotowe, 1 — błąd (np. brak korpusu albo klucza), 2 — 
 (zabezpieczenia, tryb prywatny, brak profilu albo recepty), 4 — część partii `translate`
 nieudana (ponowne uruchomienie je dokończy), 130 — przerwano.
 
-Co się zmienia w grze:
+### Jak korpus działa w grze
 
+- Gdy ta sama kwestia występuje u różnych postaci, kreator i narzędzie konsolowe mogą
+  zapisać osobne przekłady. Przy odczycie „Anna: I was there.” albo „[Anna] I was there.”
+  nakładka szuka wersji dla rozpoznanego imienia. Bez czytelnego prefiksu korzysta
+  ze zwykłego dopasowania. Nie przypisuje tekstu do postaci na podstawie wyglądu sceny.
+  Ręczne korekty i dokładne dopasowanie słownika mają pierwszeństwo.
 - Znane teksty pojawiają się bez zapytania do dostawcy — w powtórce 242 bloków z dawnych sesji
   Escape Academy (przez pipeline z Mockiem, nie w grze) ok. 76% znaków i 62% bloków było gotowych
   lokalnie (bez korpusu: 0,3% znaków), a do dostawcy poszło 57 zapytań zamiast 241.
@@ -719,9 +747,8 @@ Co się zmienia w grze:
 - Bez pliku korpusu i bez profilu aplikacja działa dokładnie jak dotąd. Cache-only działa także
   z korpusem. **W trybie prywatnym** aplikacja nie czyta bazy z dysku, więc tłumaczenia
   z wyprzedzeniem są wtedy niedostępne (przyciąganie nadal ujednolica odczyty w pamięci).
-- Po nowym `extract` albo `translate` uruchom aplikację ponownie — działająca aplikacja pamięta
-  w RAM tłumaczenia, które już odczytała z bazy, i do restartu może je pokazywać zamiast nowych
-  wpisów korpusu.
+- Gdy używasz osobnego programu konsolowego, uruchom nakładkę ponownie po `extract`
+  lub `translate`, żeby odświeżyć wpisy odczytane wcześniej w tej sesji.
 
 Opcja dla zaawansowanych: `"paragraphCacheKeys": true` w `settings.json` zapisuje tłumaczenia
 po akapitach także bez korpusu (każda gra) — ten sam akapit w innym bloku nie jest płacony drugi
@@ -731,11 +758,16 @@ raz (np. statystyki przedmiotów w PoE2). Domyślnie wyłączone.
 
 Program pilnuje, żeby płatny dostawca nie dostawał zbędnych zapytań:
 
-- **Limit znaków na sesję** (sekcja **Tłumaczenie**) — domyślnie pole jest puste, czyli bez
-  limitu. Wpisz liczbę znaków liczoną od uruchomienia programu (np. 100000), żeby program
-  pilnował wydatków: przy 80% zobaczysz jedno ostrzeżenie, po wyczerpaniu program przestaje
-  wysyłać nowy tekst (cache, słownik i korpus działają dalej). Zmiana liczby działa od razu.
-  Limit nie dotyczy serwera LLM na tym komputerze.
+- **Limit znaków na sesję** ustawisz w sekcji **Tłumaczenie**. Puste pole oznacza brak
+  limitu. Podaj np. 100000, żeby ograniczyć liczbę znaków tekstu źródłowego od uruchomienia
+  aplikacji. Budżet jest wspólny dla live, tłumaczenia ręcznego i kreatora. Program rezerwuje
+  znaki przed wysłaniem, wlicza próby zakończone błędem oraz ponowienia. Może odmówić
+  całej partii, jeśli nie mieści się w pozostałym limicie. Obniżenie limitu nie cofa zapytań
+  już dopuszczonych. Przy 80% możesz zobaczyć ostrzeżenie. Limit nie dotyczy serwera LLM
+  na tym komputerze. Słownik i cache pozostają dostępne.
+- Na **Pulpicie** licznik prób API może przekraczać liczbę zakończonych partii widoczną
+  w podpowiedzi. Nie przeliczaj go wprost na kwotę. Dostawca może rozliczać również
+  kontekst, tokeny odpowiedzi lub inne pozycje zgodnie z planem konta.
 - **Wstrzymanie po błędzie dostawcy.** Brak albo zły klucz, wyczerpany limit konta, nieznany
   model i zła konfiguracja wstrzymują zapytania do chwili, gdy zapiszesz klucz, zmienisz
   ustawienia, zrobisz udany **Test** albo uruchomisz live ponownie. Kłopoty chwilowe (sieć,
@@ -743,9 +775,9 @@ Program pilnuje, żeby płatny dostawca nie dostawał zbędnych zapytań:
 - **Liczniki i zegary.** Tekst, w którym zmieniają się tylko cyfry, nie jest wysyłany za każdym
   razem. Zegar, ułamek („3/10”) i procent po trzecim wariancie w pół minuty dostają ostatnie
   tłumaczenie z nowymi cyframi. Liczba przy słowach („Score 15200”) — dopiero po ósmym
-  wariancie w pół minuty i na 10 minut; podstawione cyfry nie zmieniają odmiany słów. Kilka
-  podpowiedzi przedmiotów z różnymi liczbami tłumaczy się zwyczajnie. Tekst bez żadnej litery
-  („+25%”, „12:30”) nie jest wysyłany wcale.
+  wariancie w pół minuty i na 10 minut. Program rozróżnia odmianę niektórych prostych
+  polskich etykiet, np. „1 klucz”, „2 klucze”, „5 kluczy”. Złożone opisy mogą wymagać
+  osobnego tłumaczenia. Tekst bez liter („+25%”, „12:30”) nie wymaga zapytania.
 - **Tekst, którego dostawca nie umie przetłumaczyć** (odmowa, pusty wynik), po dwóch porażkach
   z rzędu czeka 5 minut.
 
@@ -762,30 +794,29 @@ było szybszych):
 - **nazwa dostawcy** (np. DeepL) — samo zapytanie do dostawcy,
 - **Pierwsza linia** (tylko strumień Claude albo modelu językowego) — od wysłania zapytania do
   pierwszej gotowej linii odpowiedzi,
-- **OCR** i **Klatka** — rozpoznanie tekstu i przechwycenie obrazu.
+- **OCR** i **Klatka** — rozpoznanie tekstu i przechwycenie obrazu,
+- **WPF** — osobny pomiar do pierwszej klatki nakładki.
 
-**Kopiuj raport** kopiuje szczegóły do schowka (bez tekstu z gry), a **Wyzeruj** zaczyna
-pomiar od nowa, np. po zmianie dostawcy. Czasy nie obejmują samego rysowania nakładki.
-Pomiary są tylko w pamięci, bez tekstu z gry.
+**Kopiuj raport** kopiuje pomiary do schowka bez tekstów z gry. Oprócz mediany zawiera p90,
+p95, maksimum i liczbę próbek. Jeśli zebrano dane, widać również czas do pierwszej części
+wyniku, przekazanie do WPF oraz usuwanie napisów. To pomiary aplikacji, bez czasu odświeżenia
+monitora. **Wyzeruj** rozpoczyna pomiar od nowa.
 
 ## Kontrola jakości tłumaczeń
 
-Każdy wynik dostawcy jest sprawdzany lokalnie (bez sieci, bez ustawień):
+Program porównuje wynik z oryginałem lokalnie. Sprawdza m.in. brakujące liczby, klawisze
+w nawiasach kwadratowych, oznaczenia ikon, podejrzanie długie odpowiedzi i zdania pozostawione
+po angielsku. Uwzględnia typowe różnice zapisu liczb, np. „2.5” i „2,5”.
 
-- **pusty wynik** — pokazywany jako błąd „Dostawca zwrócił pusty wynik.”, nie trafia do cache
-  i liczy się do licznika „Błędy”; w grze zostaje oryginał,
-- **zmienione lub zgubione liczby** („1,000”, „1 000” i „1.000” oraz „2.5” i „2,5” są
-  traktowane jako równe; dodatkowe liczby w tłumaczeniu są dozwolone),
-- **wynik identyczny z angielskim oryginałem**,
-- **podejrzanie długi wynik** (model dopisał komentarz).
+**Kiedy pozostaje oryginał.** Pusta odpowiedź lub wykryta istotna zmiana, np. „+20%” na
+„−20%”, „[E]” na „[F]” albo pominięcie powtórzonej wartości, wyklucza wadliwy automatyczny
+przekład z zapisu. Kreator pomija takie wyniki, więc liczba zapisanych tekstów może być mniejsza
+od zaplanowanej. Kontrola nie wykrywa wszystkich błędów znaczenia.
 
-Wynik z problemem jest pokazywany i zapisywany w cache ze znacznikiem. Modele językowe
-(Claude, model językowy) dostają od razu jedno ponowienie tego samego tekstu — to dodatkowe,
-płatne zapytanie, liczone w limicie znaków sesji (przy wyczerpanym limicie ponowienia nie ma).
-DeepL, Azure i Google nie są ponawiane, bo zwróciłyby to samo. Przy następnym wystąpieniu
-oznaczony tekst jest tłumaczony ponownie jeszcze raz; jeśli problem zostaje, wynik jest
-ostateczny. Razem tekst z trwałym problemem kosztuje najwyżej 3 zapytania u modeli językowych
-i 2 u DeepL/Azure/Google.
+**Kiedy widać ostrzeżenie.** Pozostałe podejrzane wyniki mogą trafić do cache z oznaczeniem.
+Model językowy może dostać jedną dodatkową próbę poprawy tekstu w ramach limitu. To kolejne
+potencjalnie płatne zapytanie. Przy następnym odczycie aplikacja może ponownie przetłumaczyć
+oznaczony wpis. Niezależnie od kontroli jakości błędy sieciowe też mogą skutkować ponowieniem.
 
 Gdzie widać ostrzeżenia:
 
@@ -850,27 +881,26 @@ W Cache-only przy niedziałającej bazie nic nie jest wysyłane.
 
 ## Prywatność
 
-- Do internetu wysyłany jest **wyłącznie rozpoznany tekst** (nigdy obraz) i tylko do
-  wybranego dostawcy tłumaczeń. Modele językowe dostają dodatkowo nazwę gry z profilu
-  i pasujące terminy słownika, a DeepL glosariusz ze słownika (zapisany na Twoim koncie
-  DeepL). Lokalny serwer LLM (`localhost`) nie wysyła niczego.
-- **Tryb prywatny**: nic nie zapisuje się na dysku — cache działa tylko w pamięci, wybór
-  profilu gry działa do wyłączenia trybu (w pliku zostaje profil zapisany wcześniej),
-  a termin dodany przyciskiem **Słownik** w panelu wyniku obowiązuje do końca sesji. Glosariusz DeepL nie jest wtedy tworzony, a terminy
-  dodane w tym trybie nigdy do niego nie trafiają. Ostatnia gra nie jest zapisywana
-  w `settings.json`, a tworzenie, przemianowywanie i kopiowanie własnych profili gier oraz zapis
-  nazwy, procesów, tytułów okien i opisu w edytorze są zablokowane (strojenie OCR, kroju, słownika
-  i wykrywania zmian działa).
+- Wybrany dostawca otrzymuje tekst i zależnie od konfiguracji również kontekst, np. nazwę gry,
+  pasujące terminy słownika i wcześniej przetłumaczone kwestie. Obrazy pozostają na komputerze.
+  Serwer pod adresem `localhost` otrzymuje tekst lokalnie. Dalszy przepływ danych zależy od
+  jego konfiguracji.
+- **Tryb prywatny** utrzymuje tłumaczenia w pamięci, bez zapisu do bazy i odczytu wcześniejszych
+  wpisów z dysku. Wybrany profil i zmiany w **Dopasuj do gry** obowiązują do wyłączenia trybu.
+  Ostatnia gra nie jest zapisywana. Tworzenie, kopiowanie i zmiana nazw profili oraz zapis
+  procesów, tytułów okien i opisu są zablokowane. Ustawienia techniczne nadal mogą się zapisywać.
+  Termin dodany w panelu wyniku obowiązuje do końca sesji. Program nie tworzy wtedy glosariusza
+  na koncie DeepL. **Tryb prywatny sam nie blokuje tłumaczeń sieciowych.**
 - **Lista ostrzeżeń jakości** (Dane i słownik) jest tylko w pamięci programu i czyści się przy
   przełączeniu trybu prywatnego.
 - **Własne profile gier** zapisane w folderze danych zawierają nazwę gry (domyślnie z tytułu okna),
   nazwę procesu i to, co ustawisz w edytorze (np. tytuły okien, opis).
-- **Tryb Cache-only**: tłumaczenie korzysta z lokalnych wyników i nie wysyła brakującego tekstu do dostawcy.
-- **Korpus gry**: plik korpusu i baza tłumaczeń nie są nigdzie wysyłane. Gdy odczyt z ekranu
-  zostanie dopasowany do tekstu korpusu, do dostawcy może trafić pełne zdanie z korpusu — także
-  jego część, której gra jeszcze nie wyświetliła. `CorpusTool translate` wysyła teksty korpusu
-  wyłącznie do dostawcy, którego sam wskażesz, i tylko na Twoje polecenie.
-- Pełna polityka: `PRIVACY.md`.
+- **Cache-only** ogranicza aplikację do lokalnych wyników. Wyłącza także przycisk testu dostawcy
+  i wysyłkę z kreatora. Nie kontroluje osobnych poleceń konsolowych.
+- **Korpus gry** pozostaje na dysku. Przy tłumaczeniu z obrazu do dostawcy może trafić pełne
+  dopasowane zdanie, także jego jeszcze niewidoczna część. Przy tłumaczeniu z wyprzedzeniem
+  do dostawcy może trafić cały wybrany zakres, w tym późniejsze sceny.
+- Więcej szczegółów zawiera [polityka prywatności](PRIVACY.md).
 
 ## Skróty
 
@@ -956,21 +986,15 @@ kwestii pisanej literami.
 
 ## Uwaga o prywatności w trybie live
 
-Tryb live czyta obraz z okna gry — przez PrintWindow, a w trwającym ruchu kamery przez
-Windows Graphics Capture (to samo publiczne API systemu, którego
-używa np. OBS Studio w trybie przechwytywania „Windows 10 (1903 i nowsze)”; Windows 11 nie pokazuje
-przy tym żółtej ramki; na Windows 10 aplikacja z niego nie korzysta). Gdy okna gry nie da się
-przechwycić przez PrintWindow (np. gra na pełnym ekranie), przechwytywanie przejmuje Windows
-Graphics Capture (tylko okno gry); pojedyncze klatki — na starcie live, zanim WGC ruszy, i gdy gra
-przez 1,5 s nie rysuje nowych klatek — nadal idą przez zrzut ekranu. Wyłączenie Windows Graphics Capture: `"liveGraphicsCapture":
-false` w `settings.json`. Jeżeli gra nie wspiera żadnego z nich (część tytułów DirectX/Vulkan),
-aplikacja przechodzi na
-zrzut ekranu w prostokącie okna gry i **wyraźnie o tym ostrzega** w statusie live —
-w takim wypadku fragmenty innych okien nachodzących na grę (np. powiadomienia)
-mogłyby zostać rozpoznane i przetłumaczone. Jeśli to dla Ciebie problem: zamknij
-poufne okna znad gry, korzystaj z trybu ręcznego (zaznaczasz dokładnie ten fragment,
-który chcesz) albo zatrzymaj tryb live. Okna samej aplikacji są zawsze wykluczone
-z przechwytywania.
+Włącz **Pulpit → Live tylko z okna gry**, jeśli chcesz wykluczyć odczyt prostokąta pulpitu,
+również przy sprawdzaniu źródła obrazu. Jeżeli Windows nie udostępni klatki z okna, live
+może wtedy czekać bez wyświetlania tłumaczeń. Opcja nie obejmuje ręcznego zaznaczenia regionu.
+
+Domyślnie live może korzystać ze zrzutu ekranu w granicach okna gry, gdy PrintWindow
+nie działa i nie ma aktualnego obrazu z Windows Graphics Capture. Może wtedy rozpoznać
+i przetłumaczyć tekst z powiadomienia lub okna widocznego nad grą. Wyłączenie samego Windows
+Graphics Capture przez `"liveGraphicsCapture": false` nie blokuje zrzutów. Więcej o źródłach
+obrazu i przesyłaniu tekstu znajdziesz w [PRIVACY.md](PRIVACY.md#co-program-przechwytuje).
 
 ## Uwaga o grach online
 

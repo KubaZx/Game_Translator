@@ -37,12 +37,16 @@ public enum TranslationFailureKind
 public sealed class TranslationException(TranslationFailureKind kind, string message, Exception? inner = null)
     : Exception(message, inner)
 {
+    public const string SessionLimitMessage = "Osiągnięto limit znaków dla tej sesji. Zwiększ go w polu „Limit znaków na sesję” (sekcja Tłumaczenie) albo uruchom aplikację ponownie.";
+
     public TranslationFailureKind Kind { get; } = kind;
+    public bool IsSessionLimit => Kind == TranslationFailureKind.QuotaExceeded && Message == SessionLimitMessage;
 
     public string UserFriendlyMessage => Kind switch
     {
         TranslationFailureKind.MissingApiKey => "Brak klucza API. Dodaj klucz dostawcy w ustawieniach aplikacji.",
         TranslationFailureKind.InvalidApiKey => "Klucz API został odrzucony przez dostawcę. Sprawdź, czy klucz jest poprawny.",
+        TranslationFailureKind.QuotaExceeded when IsSessionLimit => SessionLimitMessage,
         TranslationFailureKind.QuotaExceeded => "Limit znaków u dostawcy tłumaczeń został wyczerpany. Tłumaczenia online wznowią się po odnowieniu limitu.",
         TranslationFailureKind.RateLimited => "Dostawca tłumaczeń chwilowo ogranicza liczbę zapytań. Spróbuj ponownie za moment.",
         TranslationFailureKind.NetworkError => "Brak połączenia z internetem albo dostawca tłumaczeń jest nieosiągalny.",

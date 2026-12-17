@@ -2,7 +2,11 @@ using GameTranslatorOverlay.Core.Ocr;
 
 namespace GameTranslatorOverlay.Core.Text;
 
-public sealed record TextBlock(string Text, RectPx Box, IReadOnlyList<OcrLine> Lines);
+public sealed record TextBlock(string Text, RectPx Box, IReadOnlyList<OcrLine> Lines)
+{
+    /// <summary>Pierwszy piksel wartości pozostawionej w grze, we współrzędnych Box.</summary>
+    public int? ValueStartX { get; init; }
+}
 
 public static class TextBlockMetrics
 {

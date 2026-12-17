@@ -22,6 +22,22 @@ public class CaptureRouteTests
     private static CaptureVerdict Frame(CaptureRoute route, PrintOutcome outcome, Screen screen, int at, bool visible = true) =>
         route.Observe(outcome, visible, Ms(at), screen.Probe);
 
+    [Fact]
+    public void StrictModeReprobesShortlyAfterAnUnavailableFrameWithoutChangingNormalCadence()
+    {
+        var screen = new Screen(false);
+        var route = BrokenRoute(screen, out var start);
+        Assert.False(route.ShouldTryPrintWindow(Ms(start + 399), awaitingWindow: true));
+        Assert.True(route.ShouldTryPrintWindow(Ms(start + 400), awaitingWindow: true));
+        Assert.False(route.ShouldTryPrintWindow(Ms(start + 400)));
+        Frame(route, PrintOutcome.Failed, screen, start + 400);
+        Assert.False(route.ShouldTryPrintWindow(Ms(start + 799), awaitingWindow: true));
+        Assert.True(route.ShouldTryPrintWindow(Ms(start + 800), awaitingWindow: true));
+        Assert.Equal(CaptureFrameChoice.Printed, Frame(route, PrintOutcome.Content, screen, start + 800).Choice);
+        Assert.True(route.ShouldTryPrintWindow(Ms(start + 801)));
+        Assert.True(Frame(route, PrintOutcome.Content, screen, start + 801).LeftNoPrintWindow);
+    }
+
     private static CaptureRoute ProvenRoute(Screen screen)
     {
         var route = new CaptureRoute();

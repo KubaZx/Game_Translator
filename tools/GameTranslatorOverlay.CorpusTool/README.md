@@ -1,19 +1,47 @@
 # CorpusTool — lokalny korpus tekstów gry (ADR-014)
 
-Konsolowe narzędzie offline (net10.0, bez WPF), które czyta teksty dla gracza z plików
-zainstalowanej gry i zapisuje je jako lokalny korpus JSONL. Korpus służy do przyciągania odczytów
-OCR do znanych zdań (`GameTranslatorOverlay.Core.Corpus`) i do tłumaczenia z wyprzedzeniem
-(polecenie `translate`, opis niżej). Nakładka nie czyta plików gry — korzysta wyłącznie z danych,
-które wytworzy to narzędzie.
+W **wersji przedpremierowej 0.11.0** program `CorpusTool` jest w paczce Windows obok
+nakładki, w podfolderze `CorpusTool`. Polecenie `extract` czyta wybraną grę offline
+przy zamkniętym procesie gry i zapisuje lokalną listę tekstów JSONL. Polecenie `translate`
+może zlecić płatne tłumaczenie. W trakcie gry nakładka korzysta z przygotowanej listy
+i lokalnej pamięci tłumaczeń, a położenie tekstu rozpoznaje z obrazu przez OCR.
 
 Zasady wynikają z [ADR-014](../../docs/TECHNOLOGY_DECISIONS.md) i są zaszyte w kodzie z testami
 (`tests/GameTranslatorOverlay.CorpusTool.Tests`).
 
+## Przygotowanie z okna aplikacji
+
+Wybierz aktywny profil obsługiwanej gry offline i otwórz
+[Przygotuj grę](../../docs/USER_GUIDE.md#przygotuj-grę-w-aplikacji). Aktualnie taką
+receptę ma Escape Academy. Własna kopia profilu korzysta z recepty oryginału.
+Automatyczny wybór profilu nie uruchamia czytnika plików.
+
+- Po wyborze lokalnego folderu kreator uruchamia wyłącznie `extract`. Przycisk
+  **Użyj zapisanej listy** omija ten etap. Kreator i polecenie konsolowe współdzielą
+  planowanie i obsługę bazy z `GameTranslatorOverlay.Infrastructure.Corpus`.
+- **Przelicz** przygotowuje plan bez sieci. Wybierz kategorię i ewentualny limit tekstów.
+  Wysyłka do DeepL lub serwera zgodnego z OpenAI wymaga osobnego zaznaczenia zgody
+  oraz kliknięcia **Przetłumacz i zapisz**. Aplikacja używa własnej konfiguracji dostawcy
+  i nie tworzy glosariusza na koncie DeepL podczas przygotowania.
+- W kreatorze działa limit znaków sesji dla tłumaczeń zdalnych. Cache-only pozwala
+  utworzyć listę i obliczyć plan lokalnie, a tryb prywatny blokuje cały kreator.
+  Po zamknięciu kreatora aplikacja odświeża korpus.
+
 ## Uruchomienie
 
-```bash
-dotnet run --project tools/GameTranslatorOverlay.CorpusTool -c Release -- extract \
-  --profile escape-academy \
+W folderze rozpakowanej paczki Windows wykonaj w PowerShellu poniższe polecenie.
+
+```powershell
+.\CorpusTool\GameTranslatorOverlay.CorpusTool.exe extract `
+  --profile escape-academy `
+  --game-dir "C:\Program Files (x86)\Steam\steamapps\common\Escape Academy"
+```
+
+Dla wersji ze źródeł użyj .NET 10 SDK w katalogu repozytorium.
+
+```powershell
+dotnet run --project tools/GameTranslatorOverlay.CorpusTool -c Release -- extract `
+  --profile escape-academy `
   --game-dir "C:\Program Files (x86)\Steam\steamapps\common\Escape Academy"
 ```
 
@@ -100,8 +128,10 @@ Jeden wpis JSON w wierszu:
 {"key":"…","en":"…","context":"…","kind":"ui|dialog|subtitle","speaker":"…","node":"…","order":3,"durationMs":1250,"source":"<nazwa TextAssetu>"}
 ```
 
-Pola opcjonalne są pomijane, gdy są puste. Plik zapisywany jest atomowo (plik tymczasowy obok
-i podmiana). Teksty gier są chronione prawem autorskim — korpus zostaje lokalnie.
+Puste pola opcjonalne są pomijane. Narzędzie zapisuje wynik atomowo przez podmianę pliku.
+Przy braku tekstów odmawia zapisu z kodem 3 i zachowuje wcześniejszy korpus. Polecenie
+`extract` uruchomione ręcznie może zapisać dane niezależnie od trybu prywatnego aplikacji.
+Zachowaj teksty gry lokalnie.
 
 **W aplikacji.** Gdy aktywny profil gry ma plik `<folder danych>\corpus\<id>.corpus.jsonl`,
 aplikacja wczytuje go przy zmianie ustawień albo profilu (tylko ten plik — nigdy plików gry)
@@ -115,24 +145,39 @@ wiersz (także w kluczu cache `translate`). Szczegóły:
 
 ## Tłumaczenie z wyprzedzeniem (`translate`)
 
-Tłumaczy korpus u wybranego dostawcy i zapisuje wynik do lokalnej bazy tłumaczeń aplikacji
-(`cache.db`) z profilem gry — aplikacja z aktywnym profilem czyta te wpisy jak każdy inny wpis
-cache (ten sam klucz: znormalizowany tekst EN po zdjęciu znaczników rich text,
-`Core.Corpus.CorpusTranslationKey`). Bez aktywnego profilu wpisy nie są czytane.
+**Wersja konsolowa** korzysta z kluczy w zmiennych środowiskowych i odrębnych parametrów.
+Nie przejmuje Cache-only ani limitu znaków sesji z aplikacji. Uruchomienie bez `--dry-run`
+może od razu wysłać teksty do wskazanego dostawcy. Najpierw sprawdź wycenę i ustaw
+`--limit N`, aby ograniczyć liczbę tekstów. Wysyłka obejmuje również kontekst opisany niżej.
+
+Wyniki trafiają do `cache.db` z identyfikatorem gry. Zwykły klucz to znormalizowany tekst
+angielski bez znaczników rich text. Gdy ta sama kwestia występuje u różnych mówców,
+`Core.Corpus.CorpusTranslationKey` rozdziela wpisy za pomocą skrótu nazwy mówcy. Kolizje
+są liczone przed filtrowaniem rodzajów tekstu. Warianty różnych mówców trafiają do oddzielnych
+partii. Skrót służy wyłącznie do odczytu i zapisu lokalnego. W opisie sceny może wystąpić
+jawne imię. Nakładka korzysta z wariantu przy widocznym prefiksie, np. „Anna:” albo „[Anna]”.
+W przeciwnym razie szuka zwykłego przekładu.
 
 ```powershell
-# najpierw przebieg próbny: liczby i szacunek kosztu, nic nie jest wysyłane ani zapisywane
-dotnet run --project tools/GameTranslatorOverlay.CorpusTool -c Release -- translate `
-  --profile escape-academy --provider llm --dry-run
-
-# DeepSeek bez myślenia (klucze wyłącznie ze zmiennych środowiskowych)
+# Najpierw lokalna wycena pierwszych 20 tekstów
 $env:GTO_LLM_ENDPOINT = "https://api.deepseek.com/v1"
 $env:GTO_LLM_MODEL = "deepseek-flash"
-$env:GTO_LLM_KEY = "…"
 dotnet run --project tools/GameTranslatorOverlay.CorpusTool -c Release -- translate `
-  --profile escape-academy --provider llm --llm-thinking disabled
+  --profile escape-academy --provider llm --dry-run --limit 20
+```
 
-# DeepL (GTO_DEEPL_KEY) albo Mock na kopii bazy (Mock wymaga jawnego --cache / --data-dir)
+Dopiero po sprawdzeniu planu ustaw klucz w zmiennej środowiskowej `GTO_LLM_KEY` i wykonaj
+poniższe polecenie, jeśli akceptujesz koszt wysyłki do wybranego dostawcy. Ponowny przebieg
+dla tego samego limitu może objąć kolejne 20 tekstów.
+
+```powershell
+dotnet run --project tools/GameTranslatorOverlay.CorpusTool -c Release -- translate `
+  --profile escape-academy --provider llm --llm-thinking disabled --limit 20
+```
+
+Przykład lokalny z atrapą tłumaczenia na kopii bazy
+
+```powershell
 dotnet run --project tools/GameTranslatorOverlay.CorpusTool -c Release -- translate `
   --profile escape-academy --provider mock --cache D:\kopia\cache.db
 ```
@@ -165,16 +210,15 @@ Każda partia ma opis sceny (`TranslationContext.Scene`), a każdy tekst notatk�
 Model językowy dostaje je w prompcie, DeepL — scenę w parametrze `context`. Nazwa gry pochodzi
 z profilu, terminy słownika z partii jak w pipeline.
 
-**Kontrola jakości jak w pipeline.** Sklejanie i przywracanie wierszy (`TextReflow`),
-`TranslationQualityGate` (pusty wynik, liczby, brak tłumaczenia, „rozgadany” wynik), jedno
-ponowienie tekstów z problemem u modeli językowych, znacznik `qa=…` przy wyniku z problemem
-i `qa-final`, gdy ponowne tłumaczenie oznaczonego wpisu nadal ma problem. Dodatkowo znaczniki
-`{0}`, `{Imię}`, `[X]` (do 3 znaków), `%s`/`%d` muszą przetrwać — wynik, który je gubi, nie
-trafia do bazy. Pusty wynik też nie. Partia z nieczytelną odpowiedzią, złą liczbą tłumaczeń,
-odmową filtra treści albo zbyt długim tekstem jest dzielona na połowy (najwyżej 3 poziomy), więc
-przepadają tylko teksty, których nie da się przetłumaczyć. Błąd sieci, limitu zapytań albo
-serwera nie dzieli partii; błąd klucza, brak środków, zły model albo 3 kolejne nieudane partie
-przerywają przebieg.
+**Kontrola jakości.** Po przywróceniu układu wierszy sprawdzane są liczby, klawisze,
+znaczniki i treść. Pusty wynik, zgubione znaczniki (np. `{0}`, `{Imię}`, `[X]`, `%s`, `%d`)
+i istotne zmiany wykryte przez `TranslationQualityGate.RequiresOriginal`, np. zmiana znaku
+przy procencie, wykluczają zapis wadliwego wyniku. Dla pozostałych podejrzanych wyników
+stosowane są oznaczenia `qa=…` i `qa-final`. Model językowy może dostać jedną dodatkową
+próbę poprawy. Nieczytelna odpowiedź, zła liczba tłumaczeń, odmowa filtra lub zbyt długi
+tekst mogą spowodować podział partii na połowy do trzech poziomów. Ponowienia i podział
+mogą zwiększyć rachunek. Błąd klucza, brak środków, zły model lub trzy kolejne nieudane
+partie przerywają przebieg. Sprawdź liczbę zapisanych tekstów nawet przy kodzie wyjścia 0.
 
 **Co trafia do bazy.** `game_profile` = id profilu, `provider` = prawdziwa nazwa dostawcy
 (`DeepL`, `LLM`, `Mock`), `context` = `reflow-1[;qa=…][;qa-final][;pg=f|m];src=corpus`
@@ -189,22 +233,26 @@ atrapa Mock przy prawdziwym dostawcy) jest tłumaczony ponownie. Wpis globalny (
 np. z trybu live) zostaje, a nowy wpis profilu go przesłania przy aktywnym profilu; `--skip-cached`
 pomija takie teksty.
 
-**Zabezpieczenia.** Klucze wyłącznie ze zmiennych środowiskowych (`GTO_DEEPL_KEY`,
-`GTO_LLM_ENDPOINT` + `GTO_LLM_MODEL` + opcjonalnie `GTO_LLM_KEY` wysyłany tylko na ten adres),
-nigdy z DPAPI. Włączony tryb prywatny w `settings.json` albo nieczytelny plik ustawień =
-odmowa (kod 3) przed wysłaniem czegokolwiek; `--dry-run` tylko ostrzega. Baza i statystyki nie
-mogą leżeć w repozytorium (poza `eval/private/`), pod `steamapps\common` (ani w bibliotekach
-Epic/GOG) ani w folderze z plikiem gry z `processNames` profilu. Mock zapisuje tylko do jawnie wskazanej bazy —
-jego atrapy przy prawdziwym dostawcy zasłaniają wpisy globalne. Na wyjściu są same liczby;
-teksty gry i tłumaczenia zostają w bazie. Przerwanie (Ctrl+C) kończy po bieżących partiach;
-zapisane wpisy zostają.
+**Zabezpieczenia.** Konsolowe `translate` pobiera klucze wyłącznie ze zmiennych środowiskowych
+`GTO_DEEPL_KEY` albo `GTO_LLM_KEY`. Klucza LLM używa tylko pod adresem z `GTO_LLM_ENDPOINT`.
+Nieczytelne ustawienia skutkują odmową przed wysłaniem tekstu. Tryb prywatny w
+`settings.json` blokuje tłumaczenie. Próbna wycena `--dry-run` przy czytelnym pliku i włączonym
+trybie prywatnym tylko ostrzega. Jawne `--stats` może zapisać raport również po wycenie.
 
-**Szacunek kosztu (±30%).** DeepL: znaki wysłanego tekstu, odsetek miesięcznego limitu API Free
-(500 tys.) i koszt po stawce Growth 27,50 USD za 1 mln (źródło wtórne). LLM: tokeny z promptów
-złożonych tak jak przy wysyłce (3,5 znaku na token wejścia, 3 na token wyjścia, tłumaczenie
-1,15× dłuższe); dla `api.deepseek.com` koszt `deepseek-flash` poza szczytem i w szczycie (bez
-trafień cache i bez tokenów rozumowania), dla serwera lokalnego 0, dla innych — po podaniu
-`--price-in`/`--price-out`. Po prawdziwym przebiegu LLM narzędzie podaje sumę tokenów z `usage`.
+Baza i statystyki nie mogą leżeć w repozytorium (poza `eval/private/`), pod
+`steamapps\common`, w bibliotekach Epic/GOG ani w folderze z plikiem gry z `processNames`
+profilu. Mock wymaga jawnego wskazania bazy albo folderu danych. Użyj kopii, bo atrapy mogą
+przesłonić automatyczne wpisy globalne. W konsoli i raporcie mogą pojawić się dane techniczne,
+np. ścieżki, identyfikator profilu i nazwa modelu. Po przerwaniu przez Ctrl+C zapisane
+partie pozostają w bazie.
+
+**Szacunek kosztu.** Wbudowane stawki DeepL i `deepseek-flash` pochodzą z 5 października
+2026 r. W konsoli kalkulacja dla `api.deepseek.com` zakłada stawkę Flash, także jeśli
+ustawiono inny model. Podaj własne stawki przez `--price-in` i `--price-out` dla LLM lub
+`--price-chars` dla DeepL. Szacunek LLM zakłada ok. 3,5 znaku na token wejściowy, 3 na
+wyjściowy i tłumaczenie 1,15 razy dłuższe. Nie uwzględnia wszystkich ponowień, tokenów
+rozumowania ani rabatów. Dla serwera lokalnego domyślnie przyjmuje 0 USD. Sprawdź konfigurację
+serwera i cennik konta. Wartość podawana przez narzędzie nie jest limitem wydatków.
 
 Kod wyjścia: 0 — gotowe (albo nic do zrobienia), 1 — błąd (brak korpusu, brak klucza, błąd
 klucza/limitu dostawcy, 3 kolejne nieudane partie), 2 — złe opcje, 3 — odmowa, 4 — część partii

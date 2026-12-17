@@ -24,12 +24,19 @@ public static class TextBlockSplitter
         return result ?? blocks;
     }
 
-    public static IReadOnlyList<TextBlock> SplitLabels(IReadOnlyList<TextBlock> blocks, Func<RectPx, int> textColorOf, int minChannelDifference = 80)
+    public static IReadOnlyList<TextBlock> SplitLabels(IReadOnlyList<TextBlock> blocks, Func<RectPx, int> textColorOf,
+        int minChannelDifference = 80, bool preserveValues = false)
     {
         List<TextBlock>? result = null;
         for (var b = 0; b < blocks.Count; b++)
         {
             var block = blocks[b];
+            if (preserveValues && LabelWithoutValue(block) is { } label)
+            {
+                result ??= blocks.Take(b).ToList();
+                result.Add(label);
+                continue;
+            }
             var ordered = block.Lines.OrderBy(static l => l.Box.Y).ToList();
             if (ordered.Count < 2 || !IsLabel(ordered[0], ordered[1]) || !DifferentColor(ordered[0], ordered.Skip(1), textColorOf, minChannelDifference))
             {
@@ -41,6 +48,39 @@ public static class TextBlockSplitter
             result.AddRange(TextBlockGrouper.Group(ordered.Skip(1).ToList()));
         }
         return result ?? blocks;
+    }
+
+    // Tylko zakrywanie w miejscu. Licznik, godzina lub data po dwukropku mają własne
+    // piksele. Nie wysyłamy ich do tłumacza ani nie odmalowujemy, gdy zmienia się wartość.
+    // Osobne wyrazy OCR i widoczna szczelina są konieczne do bezpiecznego wycięcia.
+    private static TextBlock? LabelWithoutValue(TextBlock block)
+    {
+        if (block.Lines.Count != 1 || !block.Text.Contains(':')) return null;
+        var line = block.Lines[0];
+        var words = line.Words;
+        if (words.Count is < 2 or > 12) return null;
+        var last = 0;
+        while (last < words.Count && !words[last].Text.EndsWith(':')) last++;
+        if (last >= words.Count - 1 || last >= 6) return null;
+        var source = block.Text.TrimEnd();
+        var colon = source.IndexOf(':');
+        if (colon < 1 || colon >= 48 || !source[..colon].Any(char.IsLetter)) return null;
+        var suffix = source.AsSpan(colon + 1).Trim();
+        if (suffix.Length is < 1 or > 25 || !suffix.ContainsAnyInRange('0', '9')) return null;
+        foreach (var ch in suffix)
+            if (!char.IsAsciiDigit(ch) && !char.IsWhiteSpace(ch) && ch is not ('.' or ',' or ':' or '/' or '-' or '−' or '+' or '%')) return null;
+
+        var labelWords = words.Take(last + 1).ToList();
+        var box = labelWords.Aggregate(default(RectPx), static (r, w) => r.Union(w.Box));
+        var valueX = words.Skip(last + 1).Min(static w => w.Box.X);
+        if (box.IsEmpty || valueX - box.Right < Math.Max(4, box.Height * 0.18)
+            || valueX >= line.Box.Right || box.Intersect(line.Box) != box) return null;
+        // Rozbieżność między podziałem wyrazów i linią OCR może np. ukryć jednostkę.
+        static string Compact(string text) => string.Concat(text.Where(static c => !char.IsWhiteSpace(c)));
+        var label = source[..(colon + 1)];
+        if (Compact(label) != Compact(string.Concat(labelWords.Select(static w => w.Text)))
+            || Compact(suffix.ToString()) != Compact(string.Concat(words.Skip(last + 1).Select(static w => w.Text)))) return null;
+        return new TextBlock(label, box, [new OcrLine(label, box, labelWords)]) { ValueStartX = valueX };
     }
 
     private static bool IsLabel(OcrLine label, OcrLine next) =>

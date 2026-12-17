@@ -13,7 +13,7 @@ namespace GameTranslatorOverlay.OverlayPreview;
 
 internal sealed record PreviewBlock(
     int Number, string Key, string Text, RectPx Box, int LineHeight, string? Translation, string Origin, BlockColors Colors,
-    GlyphCover? Cover = null, TranslationQualityFlags Quality = TranslationQualityFlags.None);
+    GlyphCover? Cover = null, TranslationQualityFlags Quality = TranslationQualityFlags.None, bool PreservesValue = false);
 
 internal sealed record RejectedBlock(string Text, RectPx Box);
 
@@ -67,7 +67,8 @@ internal static class FrameAnalyzer
         lines = InlineIcons.Annotate(ocrFrame, lines, default, scaleBack);
         var grouped = TextBlockSplitter.SplitLabels(TextBlockGrouper.Group(lines),
             box => BlockColorSampler.SampleColors(ocrFrame.PixelsBgra32, ocrFrame.Width, ocrFrame.Height, ocrFrame.Stride,
-                GlyphCoverBuilder.ToSampleBox(box, default, scaleBack)).TextRgb);
+                GlyphCoverBuilder.ToSampleBox(box, default, scaleBack)).TextRgb,
+            preserveValues: coverMode != "off" && translator.Settings.OverlayPlacement == "cover");
         var accepted = grouped.Where(block => orchestrator.ShouldTranslateLive(block.Text)).ToList();
         var rejected = grouped.Except(accepted).Select(static b => new RejectedBlock(b.Text, b.Box)).ToList();
         var keyed = LiveBlockKeyer.AssignKeys(accepted, orchestrator.CorpusIdentity);
@@ -93,7 +94,8 @@ internal static class FrameAnalyzer
             while (!keys.Add(key)) key += "'";
             blocks.Add(new PreviewBlock(
                 i + 1, key, keyed[i].Block.Text, keyed[i].Block.Box, TextBlockMetrics.MedianLineHeight(keyed[i].Block),
-                outcomes[i].TranslatedText, PreviewTranslator.OriginLabel(outcomes[i]), colors[i], covers[i], outcomes[i].QualityIssues));
+                outcomes[i].TranslatedText, PreviewTranslator.OriginLabel(outcomes[i]), colors[i], covers[i], outcomes[i].QualityIssues,
+                keyed[i].Block.ValueStartX is not null));
         }
 
         return new FrameAnalysis(framePath, frame, blocks, rejected, result.Lines.Count, factor, ocrMs, FromJson: false);

@@ -1,35 +1,39 @@
 # PRIVACY.md — polityka prywatności
 
-Ten dokument opisuje, jakie dane GameTranslatorOverlay przetwarza, gdzie one trafiają i jak
-użytkownik może to kontrolować. Zasada przewodnia: **przetwarzamy możliwie mało, możliwie
-lokalnie, i mówimy wprost, co opuszcza komputer**.
+Dokument dotyczy wersji przedpremierowej 0.11.0. Przechwytywanie obrazu, zapisywanie
+tłumaczeń i wysyłanie tekstu to trzy oddzielne ustawienia.
+
+| Cel | Ustawienie na Pulpicie |
+|---|---|
+| Wykluczyć obraz pulpitu w live | **Live tylko z okna gry** |
+| Nie używać bazy tłumaczeń na dysku | **Tryb prywatny** |
+| Nie przekazywać tekstu dostawcy z aplikacji | **Tryb Cache-only** |
 
 ## Co program przechwytuje
 
-- Program przechwytuje obraz **wyłącznie wybranego przez użytkownika okna lub zaznaczonego
-  regionu ekranu** — nigdy całego pulpitu „w tle" ani innych okien.
-- Przechwytywanie odbywa się oficjalnymi mechanizmami Windows: `PrintWindow` wybranego okna
-  (tryb ręczny i live), `CopyFromScreen` zaznaczonego regionu oraz w trybie live Windows Graphics
-  Capture samego okna gry (w ruchu kamery, a na stałe, gdy okno nie wspiera
-  PrintWindow). Gdy okno nie wspiera PrintWindow, a WGC jeszcze nie działa albo jest niedostępne,
-  program robi zrzut ekranu (`CopyFromScreen`) w prostokącie okna gry — wtedy w kadrze mogą
-  znaleźć się inne okna nad grą (ostrzeżenie pojawia się po 6 takich klatkach z rzędu albo od razu,
-  gdy WGC jest niedostępne; dopóki zrzut jest źródłem, okno programu pokazuje żółty znacznik
-  „⚠ Czytam zrzut ekranu…”). Przechwytywanie dzieje się tylko wtedy, gdy użytkownik tego zażąda
-  (skrót/tryb tłumaczenia). Program niczego nie nagrywa.
-- Od 0.10.0 czarny albo jednolity kadr z okna gry jest traktowany jak obraz gry i nie uruchamia
-  zrzutu ekranu. Okno uznaje się za niewspierające PrintWindow dopiero po 3 kolejnych klatkach,
-  w których przechwycenie zawodzi, a na ekranie w miejscu gry widać treść; co 10 s program
-  próbuje wrócić do PrintWindow. Jednolita ramka WGC zastępuje obraz gry dopiero wtedy, gdy WGC
-  wcześniej w tej sesji oddało treść albo zrzut porównawczy też jest jednolity.
-- **Zrzut ekranu nie jest robiony, gdy gra jest zasłonięta**: gdy okno innego procesu na
-  pierwszym planie pokrywa co najmniej 15% okna gry. Po 2 takich cyklach tryb live wstrzymuje
-  też czytanie przez PrintWindow i WGC, czyści i chowa nakładkę („Live wstrzymany — gra w tle”)
-  i wznawia pracę po powrocie gry na pierwszy plan. Okno nad grą, które nie ma fokusu
-  (powiadomienie, nakładka innego programu), nie wstrzymuje live — przy zrzucie ekranu może
-  znaleźć się w kadrze.
-- Skrót live na oknie, którego program nie zna (nie jest zapamiętaną grą, procesem z profilu
-  ani oknem wybranym ręcznie), wymaga drugiego wciśnięcia w ciągu 6 s.
+- Gdy zaznaczasz ręcznie region ekranu, Windows kopiuje widoczny prostokąt przez
+  `CopyFromScreen`. Obejmuje on również inne okna i powiadomienia w tym miejscu.
+- Live korzysta z `PrintWindow` i Windows Graphics Capture (WGC) dla wskazanego okna.
+  **Live tylko z okna gry** wyklucza pobieranie obrazu z pulpitu w tej sesji live,
+  w tym klatek porównawczych. Jeśli Windows nie dostarczy klatki z okna, aplikacja chowa
+  nakładkę i czeka. Ten przełącznik nie dotyczy zaznaczania regionu ręcznie.
+- **Domyślnie przełącznik jest wyłączony.** Live może porównać obraz okna ze zrzutem
+  ekranu i w razie problemów z przechwytywaniem okna użyć zrzutu w prostokącie gry.
+  Wtedy OCR może rozpoznać treść powiadomień i okien nad grą, a przy włączonym tłumaczeniu
+  sieciowym dostawca może otrzymać ten tekst. Żółty znacznik „⚠ Czytam zrzut ekranu…”
+  w oknie programu informuje o korzystaniu z tego źródła.
+- Gdy okno innego procesu na pierwszym planie zakrywa co najmniej 15% okna gry, live
+  po dwóch cyklach wstrzymuje odczyt i chowa napisy. Powiadomienia bez fokusu mogą nie
+  wywołać pauzy. Skrót live na nieznanym oknie wymaga drugiego wciśnięcia w ciągu 6 s.
+- Funkcja **Gra → Dopasuj do gry** pobiera na żądanie pojedynczą klatkę wybranego okna
+  przez PrintWindow. Podgląd i analiza OCR pozostają w pamięci. Układ zapisany w
+  `settings.json` zawiera nazwę procesu, typy obszarów i ich względne współrzędne.
+  W trybie prywatnym można korzystać z wcześniejszego układu, a zmiany z edytora pozostają
+  w pamięci do wyłączenia trybu lub zamknięcia programu. **Chroń obszar** pomija wiersze
+  po OCR. Nie jest maską prywatności ani sposobem na wyłączenie wysyłki.
+- Program dobiera profil po nazwie procesu okna, jeśli użytkownik nie przypiął wyboru.
+  Dla nieznanej gry przechodzi na ustawienia ogólne. Dopasowanie jest lokalne i samo
+  nie inicjuje odczytu plików gry ani tłumaczenia.
 
 ## OCR działa lokalnie
 
@@ -42,9 +46,10 @@ takiego dostawcę (patrz niżej).
 
 ## Co trafia do API tłumaczeniowego
 
-- Do zewnętrznego API (np. DeepL) wysyłany jest **wyłącznie tekst** — krótkie
-  fragmenty, które faktycznie wymagają tłumaczenia (po odfiltrowaniu śmieci i po sprawdzeniu
-  słownika oraz cache). Zwykle to tekst rozpoznany na ekranie. Gdy aktywny profil gry ma
+- Do API tłumaczeniowego trafiają tekst i zależnie od dostawcy kontekst. Podczas gry
+  aplikacja sprawdza słownik i cache przed zleceniem tłumaczenia. **Przygotuj grę** może
+  przekazać większą liczbę tekstów po osobnej zgodzie opisanej [poniżej](#przygotuj-grę).
+  Gdy aktywny profil gry ma
   lokalny korpus (ADR-014), zamiast odczytu może pójść dopasowany do niego **tekst z korpusu**
   — pełne zdanie gry, także wtedy, gdy na ekranie widać dopiero jego część (np. napis
   wypisywany litera po literze albo odczyt ucięty przez OCR). W trybie „Na oryginale (zakrywa)”
@@ -80,24 +85,21 @@ takiego dostawcę (patrz niżej).
   (ręczna poprawka zastępuje tłumaczenie w pamięci). Pamięć jest tylko w RAM, nigdy na dysku,
   a pary wracają wyłącznie do dostawcy, który je przetłumaczył. DeepL dostaje tylko angielskie
   linie. Logi nie zawierają linii, tłumaczeń ani par.
-- **Kontrola jakości:** gdy wynik modelu językowego ma problem (np. zgubioną liczbę), ten sam
-  tekst jest raz wysyłany ponownie do **tego samego** dostawcy, w ramach limitu znaków sesji.
-  Nie wychodzi nic nowego poza powtórzeniem tekstu. DeepL, Azure i Google nie są ponawiane.
+- **Kontrola jakości** może spowodować dodatkowe zapytanie do tego samego modelu językowego.
+  Także ponowienia po błędzie, podział partii lub przejście ze strumienia na zwykłą odpowiedź
+  mogą oznaczać ponowne przekazanie tekstu i dodatkową opłatę. Limit sesji obejmuje próby
+  wysyłki tekstu źródłowego, wliczając rezerwacje dla równoległych zapytań. Kwota naliczona
+  przez dostawcę zależy m.in. od jego cennika oraz rozliczania kontekstu i odpowiedzi.
 - Gdy zaczynasz zaznaczać region albo uruchamiasz live, aplikacja może nawiązać połączenie
   z serwerem wybranego dostawcy pustym zapytaniem `HEAD` (bez klucza i bez tekstu), żeby
   pierwsze tłumaczenie było szybsze. W trybie Cache-only nie robi tego nigdy.
-- **Lokalny serwer LLM** (Ollama, LM Studio pod adresem `localhost`) przetwarza tekst na tym
-  komputerze — nic nie wychodzi do internetu. Aplikacja pokazuje przy kluczu, dokąd trafia
-  tekst dla wybranego adresu serwera. Adres zdalny musi używać HTTPS.
-- **Ważne i mówione wprost w aplikacji:** korzystanie z zewnętrznego API oznacza, że rozpoznany
-  tekst **opuszcza komputer** i trafia na serwery wybranego dostawcy tłumaczeń (DeepL,
-  Microsoft Azure, Google, Anthropic albo wskazany serwer LLM — np. `api.deepseek.com` po
-  wybraniu gotowego serwera DeepSeek). ADR-014 odnotowuje przy wyborze dostawcy, że DeepL API
-  Free przetwarza teksty przez ograniczony czas do trenowania modeli (DeepL Pro nie), a DeepSeek
-  przechowuje dane w ChRL. Kto nie chce wysyłać niczego do sieci, może pracować w trybie
-  **Cache-only** (nic nie wychodzi do sieci; tłumaczone jest tylko to, co już jest
-  w cache/słowniku), z lokalnym serwerem LLM albo z `MockTranslationProvider`. Zasady
-  przetwarzania tekstu po stronie dostawcy opisuje polityka prywatności tego dostawcy.
+- Gdy serwer modelu działa pod adresem zwrotnym, np. `localhost`, aplikacja przekazuje
+  mu tekst na tym komputerze. Sprawdź, czy serwer nie przesyła danych dalej. Dla serwera
+  zdalnego wymagany jest HTTPS.
+- Użycie zewnętrznego API oznacza, że tekst opuszcza komputer i podlega zasadom dostawcy.
+  Sprawdź jego politykę dotyczącą przechowywania danych i użycia ich do trenowania modeli.
+  **Cache-only** wyłącza w aplikacji wysyłkę do dostawcy, w tym test połączenia i tłumaczenie
+  z wyprzedzeniem. Nie kontroluje narzędzi konsolowych uruchamianych osobno.
 - **Opcje serwera LLM** (`llmServerOptions`: `thinking`, `reasoning_effort`, `max_tokens`,
   `response_format`) to krótkie stałe słowa i liczby, bez tekstu z ekranu; trafiają tylko pod
   adres serwera, dla którego je zapisano. Zużycie tokenów z odpowiedzi serwera trafia do logu
@@ -162,10 +164,35 @@ tworzy glosariusz na koncie DeepL i zastępuje poprzedni glosariusz aplikacji dl
 Prawdziwe linie z gier trzymaj w `eval/private/`, a wyniki trafiają do `eval/out/` — oba
 katalogi są w `.gitignore`.
 
+## Przygotuj grę
+
+Wersja 0.11.0 zawiera osobny program `CorpusTool`. Przycisk **Przygotuj grę** korzysta
+z recepty dostarczonej z aplikacją dla obsługiwanej gry offline. Kopia profilu korzysta z recepty
+oryginału. Tworzenie listy i zlecenie tłumaczenia to osobne decyzje.
+
+1. Po wybraniu lokalnego folderu instalacji aplikacja uruchamia `CorpusTool extract`
+   przy zamkniętej grze. Przekazuje ścieżki do recepty, gry i danych aplikacji. Usuwa z otoczenia
+   procesu zmienne zaczynające się od `GTO_`. Narzędzie odczytuje pliki gry lokalnie
+   i zapisuje listę w folderze danych. **Użyj zapisanej listy** omija ten krok.
+2. **Przelicz** sprawdza lokalny korpus, słowniki i pamięć tłumaczeń. Nie odpytuje dostawcy.
+   W trybie Cache-only można zapisać lokalną listę i obejrzeć wycenę. W trybie prywatnym
+   kreator jest niedostępny.
+3. Po zaznaczeniu zgody i kliknięciu **Przetłumacz i zapisz** aplikacja używa własnej
+   konfiguracji DeepL lub serwera zgodnego z OpenAI. Przekazuje wybrane teksty do tłumaczenia,
+   także z niewyświetlonych jeszcze scen. DeepL może otrzymać opis sceny i wcześniejsze kwestie.
+   Kreator nie tworzy glosariusza na koncie DeepL. Model językowy może dostać też nazwę gry,
+   pasujące terminy ze słownika, informacje o mówcach, kluczach i źródłach tekstu, wcześniejsze
+   tłumaczenia tej sceny oraz wskazówkę o płci postaci.
+4. Wyniki trafiają partiami do lokalnego `cache.db`. Przerwanie pozostawia zapisane partie
+   i nie cofa zapytań, które dostawca już otrzymał. Koszt jest orientacyjny. W aplikacji
+   obowiązuje wspólny limit znaków sesji dla tłumaczeń zdalnych.
+
 ## Narzędzie korpusu CorpusTool (ADR-014)
 
-`tools/GameTranslatorOverlay.CorpusTool` (nie wchodzi do paczki aplikacji) uruchamia wyłącznie
-użytkownik, poleceniem w konsoli.
+Poniższe zasady dotyczą poleceń uruchamianych samodzielnie w konsoli. Polecenie `extract`
+może zapisać plik także wtedy, gdy w aplikacji włączono tryb prywatny. Konsolowe `translate`
+sprawdza tryb prywatny w ustawieniach wskazanego katalogu danych. Nie przejmuje Cache-only
+ani limitu znaków sesji z aplikacji. Bez `--dry-run` może od razu zlecić płatne tłumaczenie.
 
 - **`extract`** czyta teksty z plików wybranej gry offline wyłącznie do odczytu, bez sieci,
   i zapisuje korpus (angielskie teksty gry, klucze, kontekst, mówcy) w
@@ -239,14 +266,16 @@ Wszystkie dane programu leżą w `%LOCALAPPDATA%\GameTranslatorOverlay`:
 | Dane | Co zawierają | Uwagi |
 |---|---|---|
 | `settings.json` | ustawienia programu, także nazwa procesu i tytuł okna ostatniej gry tłumaczonej w live (`lastGameProcess`, `lastGameTitle`) | bez klucza API w postaci jawnej; tytuł okna może zawierać np. nazwę zapisu lub postaci; w trybie prywatnym ostatnia gra nie jest zapisywana |
-| cache SQLite (`cache.db`) | pary tekst źródłowy → tłumaczenie, także tłumaczenia korpusu z wyprzedzeniem (`CorpusTool translate`: profil gry, znacznik `src=corpus`) | w trybie prywatnym tłumaczenie go nie czyta i nie zapisuje (cache tylko w pamięci) |
+| cache SQLite (`cache.db`) | teksty i tłumaczenia, także z kreatora i `CorpusTool translate`, oznaczone `src=corpus` | dla jednej kwestii mogą istnieć różne wpisy zależne od mówcy. Tryb prywatny korzysta z oddzielnej pamięci ulotnej |
 | klucze API (osobny dla każdego dostawcy) | zaszyfrowane Windows DPAPI (`CurrentUser`) | odczyta je tylko ten sam użytkownik Windows na tej maszynie |
 | logi (Serilog, rolling) | zdarzenia techniczne, błędy (stack trace tylko do logu); liczba tekstów wczytanego korpusu i zużycie tokenów modeli językowych jako same liczby | nigdy kluczy API; bez treści tłumaczeń w trybie prywatnym |
 | profile i słowniki | pliki JSON (`profiles/`, `glossaries/`) | profile z zestawu i słowniki to dane statyczne; **własne profile gier** utworzone w oknie (`profiles\<id>\profile.json`) zawierają nazwę gry (domyślnie z tytułu okna) i nazwę procesu `.exe`, a po edycji także tytuły okien (mogą zawierać np. nazwę zapisu) i opis; kopia profilu z zestawu ma pole `basedOn` z identyfikatorem oryginału; identyfikator profilu (skrót nazwy) zapisuje się też jako aktywny profil w `settings.json` i przy wpisach cache; w logu własny profil występuje jako „(własny)” albo „własny profil”, bez nazwy i identyfikatora |
 | lista ostrzeżeń jakości | oryginał, tłumaczenie, powód i godzina ostatnich 20 ostrzeżeń | tylko w pamięci procesu, nigdy na dysku ani w logu |
-| korpus gry (`corpus\<profil>.corpus.jsonl`) | angielskie teksty gry odczytane przez narzędzie z ADR-014 | tworzy go tylko narzędzie na polecenie użytkownika; aplikacja go czyta (aktywny profil, także w trybie prywatnym) i nie wysyła pliku, ale do dostawcy może trafić pojedynczy tekst korpusu dopasowany do odczytu z ekranu; `CorpusTool translate` wysyła teksty korpusu do dostawcy wybranego przez użytkownika, tylko na jego polecenie |
+| korpus gry (`corpus\<profil>.corpus.jsonl`) | teksty, mówcy, klucze i kontekst z gry | powstaje po wskazaniu folderu w kreatorze lub wywołaniu `extract`. Aplikacja wczytuje istniejący plik dla aktywnego profilu, również w trybie prywatnym |
+| układ gry (`gameZones` w `settings.json`) | nazwa procesu, rodzaj i pozycja każdego obszaru | bez obrazu ani treści OCR. Zmiany wprowadzone w trybie prywatnym pozostają w pamięci |
 
-Usunięcie folderu `%LOCALAPPDATA%\GameTranslatorOverlay` usuwa wszystkie dane programu.
+Usunięcie folderu `%LOCALAPPDATA%\GameTranslatorOverlay` usuwa dane z tego katalogu.
+Osobne eksporty, pliki zapisane pod innymi ścieżkami i dane na kontach dostawców pozostają.
 
 ## Czego program nie robi
 
@@ -255,16 +284,9 @@ Usunięcie folderu `%LOCALAPPDATA%\GameTranslatorOverlay` usuwa wszystkie dane p
   to samo dotyczy narzędzia korpusu z ADR-014, które tłumaczy korpus tylko na wyraźne polecenie).
   Kroje nakładki Lexend Deca i Zilla Slab są dołączone do aplikacji — nic nie jest pobierane z sieci.
 - Nie zapisuje ani nie wysyła screenshotów.
-- Aplikacja (nakładka) nie czyta danych innych aplikacji, plików gry ani pamięci procesów.
-  Wyjątek opisuje ADR-014: osobne narzędzie offline, uruchamiane przez użytkownika przy
-  wyłączonej grze, czyta wyłącznie do odczytu teksty z plików wybranej gry offline (bez
-  anti-cheata, bez szyfrowania) i zapisuje lokalny korpus w `%LOCALAPPDATA%\GameTranslatorOverlay`.
-  Plik korpusu i baza tłumaczeń nie są nigdzie wysyłane. Teksty korpusu trafiają do dostawcy
-  w dwóch sytuacjach: gdy użytkownik sam zleci tłumaczenie korpusu (`CorpusTool translate`,
-  wybrany dostawca) oraz gdy nakładka dopasuje odczyt OCR do tekstu korpusu aktywnego profilu
-  i tego tekstu nie ma jeszcze w cache — wtedy zamiast odczytu z błędami OCR idzie tekst
-  z korpusu. Nie zawsze jest to dokładnie to, co widać na ekranie: przy odczycie uciętym albo
-  przy napisie, który dopiero się wyświetla, wysyłane jest pełne zdanie z korpusu (także jego
-  część, której gracz jeszcze nie widział). Nakładka czyta tylko lokalny plik korpusu
-  aktywnego profilu, nigdy pliki gry.
+- Nakładka nie czyta pamięci procesu gry ani nie modyfikuje jej plików. W trakcie gry używa
+  obrazu i opcjonalnie lokalnego korpusu. Osobny proces odczytuje pliki wybranej gry
+  na polecenie użytkownika zgodnie z [ADR-014](TECHNOLOGY_DECISIONS.md).
+- Program nie wysyła pliku bazy ani pliku korpusu. Dostawca może dostać teksty z korpusu
+  zarówno przy zleceniu tłumaczenia z wyprzedzeniem, jak i po dopasowaniu zdania do OCR.
 - Nie tworzy kont, nie wymaga logowania, nie profiluje użytkownika.

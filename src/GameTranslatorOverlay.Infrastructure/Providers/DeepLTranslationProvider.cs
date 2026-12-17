@@ -112,10 +112,11 @@ public sealed class DeepLTranslationProvider(
         var results = new List<string>(texts.Count);
         foreach (var chunk in texts.Chunk(Math.Max(1, _options.MaxBatchSize)))
         {
+            var beforeSend = translationContext.Budget?.ForRequest(chunk.Sum(static t => t.Length));
             IReadOnlyList<string> translated;
             try
             {
-                translated = await TranslateChunkAsync(chunk, context, glossaryId, apiKey, sourceLanguage, targetLanguage, cancellationToken)
+                translated = await TranslateChunkAsync(chunk, context, glossaryId, apiKey, sourceLanguage, targetLanguage, beforeSend, cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (TranslationException ex) when (glossaryId is not null
@@ -126,7 +127,7 @@ public sealed class DeepLTranslationProvider(
                 _logger.LogWarning("DeepL odrzucił tłumaczenie z glosariuszem ({Kind}) — ponawiam bez glosariusza", ex.Kind);
                 Glossaries.Invalidate(glossaryId);
                 glossaryId = null;
-                translated = await TranslateChunkAsync(chunk, context, null, apiKey, sourceLanguage, targetLanguage, cancellationToken)
+                translated = await TranslateChunkAsync(chunk, context, null, apiKey, sourceLanguage, targetLanguage, beforeSend, cancellationToken)
                     .ConfigureAwait(false);
             }
             results.AddRange(translated);
@@ -185,7 +186,7 @@ public sealed class DeepLTranslationProvider(
 
     private async Task<IReadOnlyList<string>> TranslateChunkAsync(
         string[] chunk, string? context, string? glossaryId, string apiKey, string sourceLanguage, string targetLanguage,
-        CancellationToken cancellationToken)
+        Action? beforeSend, CancellationToken cancellationToken)
     {
         var request = new DeepLTranslateRequest(chunk, MapLanguage(sourceLanguage), MapLanguage(targetLanguage), context)
         {
@@ -206,7 +207,7 @@ public sealed class DeepLTranslationProvider(
             _options,
             MapError,
             _logger,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, beforeSend: beforeSend).ConfigureAwait(false);
 
         var payload = await ProviderHttp.ReadJsonAsync<DeepLTranslateResponse>(response, ProviderName, cancellationToken)
             .ConfigureAwait(false);

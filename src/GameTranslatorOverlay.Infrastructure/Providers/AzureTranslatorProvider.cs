@@ -22,7 +22,7 @@ public sealed class AzureTranslatorProvider(
     Func<string?> apiKeyAccessor,
     Func<string?> regionAccessor,
     AzureTranslatorOptions? options = null,
-    ILogger<AzureTranslatorProvider>? logger = null) : ITranslationProvider, IWarmableTranslationProvider
+    ILogger<AzureTranslatorProvider>? logger = null) : IContextualTranslationProvider, IWarmableTranslationProvider
 {
     public const string ProviderName = "Azure";
     private const string Endpoint = "https://api.cognitive.microsofttranslator.com/translate";
@@ -39,10 +39,16 @@ public sealed class AzureTranslatorProvider(
     public static bool IsValidRegion(string? region) =>
         string.IsNullOrWhiteSpace(region) || region.Trim().All(static ch => char.IsAsciiLetterOrDigit(ch) || ch == '-');
 
-    public async Task<IReadOnlyList<string>> TranslateBatchAsync(
+    public Task<IReadOnlyList<string>> TranslateBatchAsync(
+        IReadOnlyList<string> texts, string sourceLanguage, string targetLanguage,
+        CancellationToken cancellationToken = default) =>
+        TranslateWithContextAsync(texts, sourceLanguage, targetLanguage, TranslationContext.Empty, cancellationToken);
+
+    public async Task<IReadOnlyList<string>> TranslateWithContextAsync(
         IReadOnlyList<string> texts,
         string sourceLanguage,
         string targetLanguage,
+        TranslationContext context,
         CancellationToken cancellationToken = default)
     {
         if (texts.Count == 0) return [];
@@ -83,6 +89,7 @@ public sealed class AzureTranslatorProvider(
                 MapError,
                 _logger,
                 cancellationToken,
+                beforeSend: context.Budget?.ForRequest(chunk.Sum(static t => t.Length)),
                 // 403 Azure oznacza wyczerpany limit darmowego planu — ponawianie nic nie da.
                 isRetryable: static failure => failure.StatusCode is 408 or 429 || failure.StatusCode >= 500).ConfigureAwait(false);
 

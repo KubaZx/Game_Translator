@@ -1,4 +1,5 @@
 using GameTranslatorOverlay.Core.Glossary;
+using GameTranslatorOverlay.Core.Usage;
 
 namespace GameTranslatorOverlay.Core.Translation;
 
@@ -17,6 +18,10 @@ public sealed record RecentExchange(string Source, string Translation);
 public sealed record TranslationContext(string? GameName, IReadOnlyList<GlossaryTerm> Terms)
 {
     public static TranslationContext Empty { get; } = new(null, []);
+
+    /// <summary>Rezerwacja tej partii. Nigdy nie wchodzi do promptu ani do pamięci dialogu.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public UsageTracker.ApiRequestReservation? Budget { get; init; }
 
     /// <summary>
     /// Wcześniejsze teksty (od najstarszego), już przetłumaczone przez tego dostawcę w tej

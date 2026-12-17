@@ -6,13 +6,14 @@ przyszła) nie może ich naruszyć. Priorytet nr 1 projektu to brak jakiejkolwie
 
 ## Zasada nadrzędna: działanie w pełni pasywne
 
-GameTranslatorOverlay pracuje **wyłącznie na obrazie, który i tak jest widoczny dla użytkownika
-na ekranie**. Program:
+W wersji przedpremierowej 0.11.0 nakładka podczas rozgrywki korzysta z obrazu oraz
+opcjonalnych danych przygotowanych lokalnie. Odczyt plików wybranej gry offline odbywa
+się osobno, na wyraźne polecenie użytkownika. W trakcie gry program
 
-1. przechwytuje obraz wybranego okna lub regionu ekranu oficjalnymi mechanizmami Windows
-   (okno: `PrintWindow` z `PW_RENDERFULLCONTENT`, a gdy okno go nie wspiera — zrzut ekranu
-   `CopyFromScreen` w prostokącie okna; w trybie live także Windows Graphics Capture samego okna
-   gry, w ruchu kamery albo na stałe przy oknie bez PrintWindow; region: GDI `CopyFromScreen`/BitBlt),
+1. przechwytuje obraz wybranego okna lub regionu mechanizmami Windows. Dla okna korzysta
+   z `PrintWindow` z `PW_RENDERFULLCONTENT`, w live również z Windows Graphics Capture.
+   Domyślnie dopuszcza zastępczy zrzut prostokąta gry przez `CopyFromScreen`. Zaznaczony
+   ręcznie region zawsze obejmuje widoczne w nim okna,
 2. rozpoznaje tekst lokalnie systemowym OCR (`Windows.Media.Ocr`),
 3. tłumaczy rozpoznany tekst (przy lokalnym korpusie gry z ADR-014 — dopasowany do niego tekst
    z korpusu),
@@ -24,13 +25,31 @@ niewidoczny — to zwykły proces Windows z własnym oknem nad grą, a przechwyt
 zużywają trochę mocy komputera. Zabezpieczenia gier online oceniają takie programy według
 własnych zasad ([Uwaga o grach online](USER_GUIDE.md#uwaga-o-grach-online)).
 
-**Wyjątek (ADR-014):** osobne narzędzie offline z `tools/` może — na polecenie użytkownika
-i przy wyłączonej grze — czytać pliki gry **wyłącznie do odczytu**, żeby zbudować lokalny korpus
-tekstów źródłowych. Nie dotyczy gier online ani gier z anti-cheatem, zaszyfrowanych lub
-podpisanych kontenerów, nie obejmuje żadnego zapisu w folderze gry ani obchodzenia zabezpieczeń.
-Sama nakładka plików gry nie czyta — z danych wytworzonych przez narzędzie czyta tylko plik
-korpusu (`<folder danych>\corpus\<id aktywnego profilu>.corpus.jsonl`) i wpisy, które
-`CorpusTool translate` zapisał w lokalnej bazie tłumaczeń.
+### Przechwytywanie i układy
+
+**Pulpit → Live tylko z okna gry** wyłącza w live zarówno zastępcze zrzuty pulpitu,
+jak i porównania z pulpitem przy wyborze źródła obrazu. Jeśli brakuje klatki z okna,
+aplikacja chowa nakładkę i czeka. Ustawienie nie dotyczy ręcznie zaznaczanego regionu
+i nie wyłącza sieci. Domyślne przechwytywanie może objąć treść innych okien nad grą.
+
+**Gra → Dopasuj do gry** pobiera pojedynczy obraz okna przez PrintWindow i wykonuje
+lokalne OCR. Dla nazwy procesu zapisuje rodzaje i współrzędne obszarów. Obraz pozostaje
+w pamięci. Zmiany układu w trybie prywatnym są ulotne. Obszary chronione filtrują
+rozpoznane wiersze po OCR. Nie gwarantują wykluczenia prywatnego tekstu z odczytu.
+
+Automatyczne dopasowanie profilu korzysta z nazwy procesu. Przypięcie wyboru może pozostawić
+poprzedni słownik i korpus aktywne także w innej grze. Samo rozpoznanie profilu nie uruchamia
+czytnika plików ani nie nadaje uprawnień do ich odczytu.
+
+### Odczyt tekstów przed rozgrywką
+
+[ADR-014](TECHNOLOGY_DECISIONS.md) dopuszcza odczyt plików gry przez osobny proces
+`CorpusTool extract`, gdy gra jest wyłączona. Kreator **Przygotuj grę** uruchamia go
+po wskazaniu lokalnego folderu przez użytkownika. Korzysta wyłącznie z recepty
+`unity-textasset` w dostarczonym profilu offline, również dla kopii takiego profilu.
+Proces dostaje ścieżki jako osobne argumenty, bez powłoki i bez zmiennych `GTO_*`.
+Wybranie zapisanej listy pomija uruchomienie czytnika. W trakcie gry aplikacja wczytuje
+lokalny plik `<folder danych>\corpus\<id>.corpus.jsonl` i korzysta z pamięci tłumaczeń.
 
 Warunki ADR-014 są w kodzie `tools/GameTranslatorOverlay.CorpusTool` jako twarde straże z testami,
 bez opcji obejścia: proces gry jest sprawdzany przed odczytem jakiegokolwiek pliku w folderze
@@ -41,7 +60,23 @@ gdy wskazano podfolder
 odmowę; pliki gry są otwierane tylko do odczytu, bez blokowania (`FileShare.ReadWrite |
 FileShare.Delete`); wynik nie może leżeć w folderze gry, pod `steamapps\common` (ani
 w bibliotekach Epic/GOG) ani w repozytorium poza `eval/private/` (`OutputLocationGuard`).
-Narzędzie niczego nie pobiera; jedyny ruch sieciowy to jawne `translate --provider deepl|llm`.
+Pusty wynik ekstrakcji nie zastępuje wcześniejszej listy.
+
+### Granice wysyłania tekstów
+
+- Odczyt plików i wycena w kreatorze są lokalne. Zlecenie tłumaczenia wymaga osobnej
+  zgody dla wybranego planu i odbiorcy. Program sprawdza aktualność ustawień oraz limit
+  sesji przed startem. **Cache-only** blokuje wysyłanie, a **tryb prywatny** blokuje
+  kreator. Tłumaczenie w czasie gry ma osobne zasady opisane w [PRIVACY.md](PRIVACY.md).
+- Tłumaczenie z wyprzedzeniem wykonuje aplikacja przez DeepL lub skonfigurowany serwer
+  zgodny z OpenAI. Używa ustawień dostawcy z aplikacji. Kreator nie zakłada glosariusza
+  na koncie DeepL. Zdalne tłumaczenie, ponowienia i podział partii mogą generować opłaty.
+  Limit znaków źródłowych w sesji nie wyznacza kwoty na rachunku.
+- Samodzielne polecenie `CorpusTool translate --provider deepl|llm` może komunikować się
+  z dostawcą, jeśli użytkownik zlecił właściwy przebieg. Sprawdza tryb prywatny w ustawieniach
+  wskazanego katalogu danych. W tym trybie odmawia zapisu tłumaczeń. Nie przejmuje limitu
+  sesji ani Cache-only aplikacji. `--dry-run` pozostaje lokalny. Samodzielny `extract`
+  zapisuje plik niezależnie od trybu prywatnego aplikacji.
 
 ## Techniki ZABRONIONE
 

@@ -684,7 +684,7 @@ public static class GlyphCoverBuilder
                 var i = y * width + x;
                 if (track.Mask[i]) continue;
                 var wx = (int)Math.Floor(track.OriginX + (x + workDx) * track.Step) - regionX;
-                var wy = (int)Math.Floor(track.OriginY + (y + workDy) * track.Step) - regionY;
+                var wy = (int)Math.Floor(track.OriginY + (y + workDy + track.TiltAt(x)) * track.Step) - regionY;
                 if (wx < 0 || wy < 0 || wx + span > region.Width || wy + span > region.Height) continue;
                 int r = 0, g = 0, b = 0;
                 for (var sy = 0; sy < span; sy++)
@@ -800,6 +800,10 @@ public static class GlyphCoverBuilder
         if (built is null) return null;
         built = built.Relocate(coverBox.X - block.Box.X, coverBox.Y - block.Box.Y);
         var (left, right) = ContainerExtent(frame, sampleBox);
+        // Po przycięciu etykiety zachowaj połowę przerwy przed cyframi nawet po
+        // zmianie skali. Do pikseli daty/licznika nie może dotrzeć ani napis, ani łatka.
+        if (block.ValueStartX is { } valueX)
+            right = Math.Min(right, Math.Max(0, valueX - block.Box.Right) * 0.5 / scaleBack);
         var icons = new List<GlyphIcon>(iconWords.Count);
         for (var i = 0; i < iconWords.Count; i++)
         {

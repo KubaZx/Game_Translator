@@ -11,16 +11,16 @@ gry, bez żadnej zmiany w plikach gry.
 [Instrukcja](docs/USER_GUIDE.md) · [Zmiany](CHANGELOG.md) ·
 [CI](https://github.com/KubaZx/Game_Translator/actions/workflows/ci.yml)
 
-**Wersja: 0.10.1** · Windows 10 2004+ / 11 · portable, bez instalacji · licencja MIT
+**Kod źródłowy 0.11.0** · Windows 10 2004+ / 11 · portable · MIT
 
-**Nowe w 0.10.1:** tekst, który program już zna, pojawia się około 2,5 raza szybciej (w powtórce
-151 ms zamiast 380 ms od zmiany sceny do napisu), a nowy tekst wskakujący po chwili spokoju czeka
-160 ms zamiast 250 ms.
+**Nowe w 0.11.0** (wersja rozwojowa, [opublikowane paczki](https://github.com/KubaZx/Game_Translator/releases))
 
-**W 0.10.0:** czarny ekran gry nie odsłania innych okien, tryb live wstrzymuje się i chowa
-napisy, gdy gra schodzi na drugi plan, błąd dostawcy wstrzymuje zapytania zamiast je powtarzać,
-limit znaków na sesję ustawiany w oknie, uszkodzony plik ustawień nie
-wyłącza po cichu trybu prywatnego, edytor słownika nie gubi danych — [wszystkie zmiany](CHANGELOG.md).
+- **Gra → Dopasuj do gry** pokazuje lokalny podgląd. Oznacz dialog, stały interfejs, menu lub napis w świecie. Obszar chroniony pozwala ominąć np. ikonę albo przycisk.
+- **Live tylko z okna gry** zatrzymuje odczyt, jeśli dostępny jest wyłącznie obraz pulpitu. Przy zmianie gry aplikacja dobiera profil albo wraca do ustawień ogólnych. Możesz zachować wybór ręcznie.
+- Nakładka sprawdza, czy odczytany ponownie napis nadal znaczy to samo. Zachowuje osobno czytelne daty i wartości w wierszach menu. Znane bloki mogą pojawić się, gdy oba miejsca w kolejce dostawcy są zajęte.
+- **Przygotuj grę** pozwala odczytać teksty obsługiwanej gry offline, poznać zakres i koszt oraz zatwierdzić tłumaczenie. Pierwszą obsługiwaną grą jest Escape Academy. Do zwykłego OCR nie potrzeba plików gry.
+
+[Pełna lista zmian](CHANGELOG.md) · [Instrukcja](docs/USER_GUIDE.md)
 
 ## Funkcje
 
@@ -36,7 +36,7 @@ wyłącza po cichu trybu prywatnego, edytor słownika nie gubi danych — [wszys
 | Wygląd jak w grze | **Na oryginale (zakrywa)** w trybie live: z obrazu znikają same litery oryginału (ich piksele są wypełniane tłem z otoczenia, reszta obrazu gry zostaje nietknięta), a polski tekst dostaje kolor, kontur, cień, wysokość liter i linię bazową napisu gry; ikony klawiszy ze środka zdania stoją w polskim zdaniu (obraz ikony z gry), a imię mówiącego nad dialogiem jest osobnym napisem; krój **Jak w grze (krój z profilu)** — w profilu Escape Academy dołączony Lexend Deca, a dla imion i tytułów Zilla Slab |
 | Ruch kamery | tłumaczenie jedzie razem z napisem (śledzenie kształtu liter między odczytami OCR) we wszystkich trybach, a w trybie zakrywania tło pod nim jest odświeżane do ~30 razy na sekundę z Windows Graphics Capture; HUD przy obrotach i panoramach zwykle zostaje (na nagraniach Escape Academy tłumaczenie przez ok. 75–80% czasu ruchu kamery, wcześniej ok. 4%); napis na ścianie jest śledzony także, gdy rośnie albo maleje; napis zgubiony przez śledzenie (przysłonięty, rozmyty) jest odczytywany lokalnie w przewidywanym miejscu i zostaje, jeśli to ten sam tekst |
 | Aktualność napisów | tłumaczenie znika razem z napisem w grze, także na teksturowanym tle (porównanie pikseli pola z ostatnim odczytem); przygaszony napis, który OCR nadal czyta, zostaje |
-| Korpus gry | osobne narzędzie offline `CorpusTool` czyta teksty z plików gry (dziś Escape Academy; gra wyłączona, bez anti-cheatu i gier online) i może je przetłumaczyć z wyprzedzeniem do lokalnej bazy; sama aplikacja plików gry nie czyta |
+| Korpus gry | **Przygotuj grę** uruchamia osobny czytnik `CorpusTool` przy zamkniętej grze. Wymaga obsługiwanego profilu offline. Przygotowane tłumaczenia trafiają do lokalnej bazy. |
 | Dopasowanie do korpusu | odczyt OCR z błędami („Ihspect”, „11m”), innym zawinięciem albo WIELKIMI LITERAMI trafia w znany tekst gry i jego tłumaczenie; początek kwestii dialogu dostaje tłumaczenie całej kwestii; śmieci OCR z ikon i tekstur nie idą do dostawcy |
 | Kwestia pisana literami | z korpusem, w trybie zakrywania: zostaje po angielsku, dopóki gra ją dopisuje; całe tłumaczenie kwestii pojawia się po ostatniej literze |
 | Dostawcy | DeepL, Azure AI Translator, Google, Claude, serwer zgodny z OpenAI (gotowe adresy: OpenAI, DeepSeek bez rozumowania, lokalne Ollama i LM Studio — np. polski Bielik 11B w LM Studio: na korpusie testowym jakość między DeepL a DeepSeekiem, ok. 0,45 s na linię, ok. 8 GB pamięci karty, bez wysyłania tekstu z komputera), Mock |
@@ -52,6 +52,8 @@ Kolejność wyboru tłumaczenia: **ręczna poprawka → słownik → cache → d
 cache jest szukany pod tekstem z korpusu, więc różne odczyty tego samego zdania dzielą jeden wpis.
 
 ## Jak szybko reaguje
+
+Poniższe pomiary pochodzą z wcześniejszych wersji, do 0.10.1 włącznie. [Testy zmian 0.11.0](docs/TESTING.md) obejmują powtórki scen, a rzeczywisty czas zależy też od gry i dostawcy.
 
 | Sytuacja | Czas |
 |---|---:|
@@ -116,8 +118,8 @@ na żywo.
 5. Opcjonalnie, dla napisów w stylu gry: **Położenie dymków → Na oryginale (zakrywa)**
    (krój **Jak w grze (krój z profilu)** jest domyślny) —
    [Instrukcja → Tryb „Na oryginale (zakrywa)”](docs/USER_GUIDE.md#tryb-na-oryginale-zakrywa--napis-jak-w-grze).
-6. Opcjonalnie (Escape Academy): przygotuj korpus gry i przetłumacz go z wyprzedzeniem narzędziem
-   `CorpusTool` — [Instrukcja → Spolszczenie z wyprzedzeniem](docs/USER_GUIDE.md#spolszczenie-z-wyprzedzeniem-korpus-gry).
+6. Opcjonalnie dostosuj strefy w **Gra → Dopasuj do gry**. Dla Escape Academy możesz też wcześniej
+   zamknąć grę i wybrać [Przygotuj grę](docs/USER_GUIDE.md#przygotuj-grę-w-aplikacji).
 
 Aktualizacja: rozpakuj nową wersję w miejsce starej. Ustawienia (także skróty), klucze, cache,
 własne profile gier i korpus gry są w `%LOCALAPPDATA%\GameTranslatorOverlay`, więc zostają. Ustawiony krój Segoe UI (dotychczas
@@ -131,20 +133,20 @@ domyślny) przechodzi raz na **Jak w grze (krój z profilu)**; inny wybrany kró
 - Gra w oknie bez ramki (zalecane) albo w oknie. **Wyłączny pełny ekran (exclusive fullscreen)
   nie działa** — gdy gra zajmuje cały monitor i nie daje się przechwycić jako okno, aplikacja
   ostrzega: „⚠ Pełny ekran utrudnia nakładkę — przełącz na okno bez ramki”.
-- Korpus gry (opcjonalnie): .NET 10 SDK i źródła projektu — `CorpusTool` nie jest w paczce.
+- Od 0.11.0 zostaw podkatalog `CorpusTool` obok pliku EXE, jeśli chcesz przygotowywać gry offline.
 
 .NET jest w paczce. Nie trzeba Pythona, CUDA ani modeli AI.
 
 ## Prywatność
 
-- OCR działa lokalnie. Do dostawcy trafia **tylko tekst**, nigdy obraz. Komunikaty w nakładce
-  nie zawierają tekstu z ekranu.
+- OCR i podgląd obrazu działają lokalnie. Do dostawcy mogą trafić tekst, kontekst i terminy ze słownika.
+  Poza trybem prywatnym DeepL może zapisać glosariusz na Twoim koncie. Cache-only blokuje także test dostawcy.
 - Klucze API są szyfrowane DPAPI i wysyłane tylko do wybranego dostawcy.
-- Z lokalnym LLM tekst nie wychodzi z komputera.
+- Przy lokalnym LLM sprawdź, czy wybrany serwer sam nie przekazuje danych dalej.
 - Tryb prywatny: tłumaczenia i tekst z ekranu nie trafiają na dysk (cache i pamięć dialogu tylko
   w RAM), a własnych profili gier nie da się tworzyć ani przemianowywać (zapisałyby nazwę gry).
   Lista ostrzeżeń jakości jest zawsze tylko w pamięci, a log nie zawiera nazw własnych profili.
-- Aplikacja nie modyfikuje gry, nie czyta jej pamięci ani plików i nie wysyła do niej klawiszy.
+- Nakładka nie modyfikuje gry, nie czyta jej pamięci ani plików i nie wysyła do niej klawiszy.
 - Teksty z plików gry czyta wyłącznie osobne narzędzie `CorpusTool`, uruchamiane przez Ciebie
   przy wyłączonej grze (tylko odczyt, odmowa dla gier z anti-cheatem i online); korpus zostaje
   lokalnie. Przy dopasowaniu do korpusu do dostawcy może trafić pełne zdanie z korpusu, którego
@@ -188,13 +190,10 @@ Więcej: [PRIVACY.md](docs/PRIVACY.md), [SECURITY.md](docs/SECURITY.md).
   (zapis z edytora usuwa komentarze dopisane ręcznie w pliku); język, zalecany tryb, minimalna
   wysokość tekstu i tytuły okien z profilu są na razie tylko zapisywane (aplikacja rozpoznaje grę
   po procesie, a język bierze z ustawień).
-- Ponowny odczyt po zmianie ustawień w trakcie live jest natychmiastowy tylko wtedy, gdy zmiana
-  przerwała trwające tłumaczenie; w innym razie nowe ustawienia działają od kolejnej zmiany obrazu
-  albo pełnego sprawdzenia ekranu (do 4 s).
+- Zmiana profilu, języka źródłowego, prywatności, sposobu wyświetlania lub ograniczenia do okna gry wznawia sesję live z nowymi ustawieniami. Inne zmiany mogą czekać na kolejny odczyt.
 - Skrót zajęty przez inny program Windows bywa połykany bez komunikatu — wtedy pole edytora się
   nie zmienia i trzeba wybrać inną kombinację.
-- **Popraw** w trakcie live zmienia napis od razu, chyba że aplikacja akurat czeka na tłumaczenie
-  nowego tekstu — wtedy zaraz po nim.
+- Zapisane poprawki widocznych bloków są sprawdzane także w czasie oczekiwania na dostawcę. Wynik częściowy modelu może wymagać potwierdzenia.
 - Napis zgubiony w ruchu kamery czeka na lokalny odczyt w miejscu, gdzie był (zwykle ok. 0,1 s),
   więc przy szybkim obrocie może przez chwilę stać za napisem gry; zmieniona etykieta HUD w ruchu
   znika przez to o ułamek sekundy później niż w 0.8.
@@ -214,14 +213,12 @@ dotnet run --project src/GameTranslatorOverlay.App
 - Linux: dodaj `-p:EnableWindowsTargeting=true` (testy DPAPI i OCR wymagają Windows).
 - Paczka portable: `./tools/package.ps1` → `dist/`.
 - Wydanie: tag `v*` zgodny z wersją w `Directory.Build.props` → CI buduje zip i dodaje go do Releases.
-- Testy: 2570 (1904 Core + 499 Infrastructure + 167 CorpusTool; na Linuksie 3 testy DPAPI są
-  pomijane), bez kluczy API i bez gry — wyłącznie dane syntetyczne. CI sprawdza pokrycie kodu
+- Testy xUnit obejmują Core, Infrastructure i CorpusTool (testy DPAPI wymagają Windows), bez kluczy API i bez gry — wyłącznie dane syntetyczne. CI sprawdza pokrycie kodu
   (Core ≥ 91%, Infrastructure ≥ 80%). Szczegóły: [TESTING.md](docs/TESTING.md).
 - Benchmarki BenchmarkDotNet: `benchmarks/` — [BENCHMARKS.md](docs/BENCHMARKS.md).
 
 Narzędzia w `tools/` uruchamia się ze źródeł
-(`dotnet run --project tools/GameTranslatorOverlay.<Narzędzie> -c Release -- …`); nie ma ich
-w paczce aplikacji. Tam, gdzie zaznaczono Windows, potrzebny jest systemowy OCR albo WPF.
+(`dotnet run --project tools/GameTranslatorOverlay.<Narzędzie> -c Release -- …`). W paczce jest też gotowy `CorpusTool`. Tam, gdzie zaznaczono Windows, potrzebny jest systemowy OCR albo WPF.
 
 | Narzędzie | Do czego |
 |---|---|

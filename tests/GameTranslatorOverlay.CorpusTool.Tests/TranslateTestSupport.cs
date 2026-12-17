@@ -3,7 +3,7 @@ using System.Text;
 using GameTranslatorOverlay.Core.Caching;
 using GameTranslatorOverlay.Core.Corpus;
 using GameTranslatorOverlay.Core.Translation;
-using GameTranslatorOverlay.CorpusTool.Translation;
+using GameTranslatorOverlay.Infrastructure.Corpus;
 
 namespace GameTranslatorOverlay.CorpusTool.Tests;
 

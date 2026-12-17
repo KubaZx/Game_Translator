@@ -28,7 +28,8 @@ public static class GlyphFollow
     public static RectPx SearchArea(GlyphTrack track, GlyphFollowPlan plan) =>
         track.SearchArea(plan.Reach, plan.Travelling ? ScaleHigh : 1);
 
-    public static GlyphMatch? Locate(GlyphTrack track, GlyphField field, GlyphFollowPlan plan, bool refreshOnly)
+    public static GlyphMatch? Locate(GlyphTrack track, GlyphField field, GlyphFollowPlan plan, bool refreshOnly,
+        bool refineTilt = false)
     {
         GlyphMatch? match = null;
         if (plan.VelocityX != 0 || plan.VelocityY != 0)
@@ -45,6 +46,8 @@ public static class GlyphFollow
                 plan.VelocityX, plan.VelocityY, ladderStep, match) ?? match;
         else if (match is { IsConfident: true, IsStatic: false } found && plan.Travelling)
             match = GlyphTracker.RefineScale(track, field, found);
+        if (refineTilt && !refreshOnly && plan.Travelling && match is { IsConfident: true } moving)
+            match = GlyphTracker.RefineTilt(track, field, moving);
         return match;
     }
 
@@ -53,6 +56,8 @@ public static class GlyphFollow
         if (match is not { IsConfident: true } m) return null;
         if (m.Scale != 1 && cover.Track is { } scaled && scaled.Scale * m.Scale is < MinScale or > MaxScale) return null;
         var source = cover.Rescaled(m.Scale);
+        if (renderPatches && m.RefinedTilt is { } tilt && source.Track is { } current)
+            source = source with { Track = current with { Tilt = tilt } };
         var moved = renderPatches
             ? GlyphCoverBuilder.Refill(source, region, area.X, area.Y, m.WorkDx, m.WorkDy)
             : GlyphCoverBuilder.Shift(source, m.WorkDx, m.WorkDy);

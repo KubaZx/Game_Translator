@@ -500,6 +500,65 @@ public class GlyphTrackTests
         return result;
     }
 
+    [Theory]
+    [InlineData(-2, false, true)]
+    [InlineData(2, false, true)]
+    [InlineData(2, true, false)]
+    [InlineData(5, false, false)]
+    public void Skos_wymaga_pewnego_dopasowania_i_zmiany_po_obu_stronach_szyldu(int edge, bool half, bool accepted)
+    {
+        var box = new RectPx(56, 66, 162, 50);
+        var first = Scene(1, 60, 70, 0x706050);
+        var cover = GlyphCoverBuilder.Build(first, box, [box], ["Hill"])! with { Anchor = box };
+        var track = cover.Track!;
+        var tilt = edge * 2.0 / track.Width;
+        var second = Solid(Width, Height, 0x706050);
+        var letters = Word(60, 70, 40, 6).ToList();
+        (int X, int Y) Move((int X, int Y) p)
+        {
+            var x = p.X + 0.5 - track.CenterX;
+            var shift = half && x < 0 ? 0 : (int)Math.Floor(0.5 + x * tilt);
+            return (p.X + 17, p.Y + 3 + shift);
+        }
+        Paint(second, Grow(letters, 3).Select(Move), 0);
+        Paint(second, letters.Select(Move), 0xF0F0F0);
+        var plan = GlyphFollow.Plan(track, 40, true, false, 17, 3, true);
+        var field = new GlyphField(second, 0, 0);
+        var normal = GlyphFollow.Locate(track, field, plan, false);
+        var adjusted = GlyphFollow.Locate(track, field, plan, false, refineTilt: true);
+        if (!accepted)
+        {
+            Assert.Equal(half, normal is { IsConfident: true });
+            Assert.Equal(normal, adjusted);
+            return;
+        }
+        Assert.Equal(GlyphFollow.Locate(track, field, plan, true), GlyphFollow.Locate(track, field, plan, true, refineTilt: true));
+        Assert.True(normal is { IsConfident: true, RefinedTilt: null }, $"zwykły {normal}");
+        Assert.Equal(normal, GlyphFollow.Locate(track with { SkipLeft = 8 }, field, plan, false, refineTilt: true));
+        Assert.True(adjusted is { IsConfident: true, RefinedTilt: not null }, $"skos {adjusted}, wzorzec {track}");
+        Assert.True(adjusted.Value.Cost < normal.Value.Cost);
+        Assert.InRange(Math.Abs(adjusted.Value.RefinedTilt!.Value - tilt), 0, 2.1 / track.Width);
+        var moved = GlyphFollow.Follow(cover, adjusted, second, new RectPx(0, 0, Width, Height), true);
+        Assert.NotNull(moved?.Track);
+        Assert.Equal(adjusted.Value.RefinedTilt, moved.Track.Tilt);
+        Assert.Equal(0, GlyphTracker.Locate(moved.Track, field, 0)!.Value.Cost);
+        var returned = GlyphFollow.Locate(moved.Track, new GlyphField(first, 0, 0),
+            GlyphFollow.Plan(moved.Track, 40, true, false, -17, -3, true), false, refineTilt: true);
+        Assert.True(returned is { IsConfident: true, RefinedTilt: 0 }, $"powrót {returned}");
+    }
+
+    [Fact]
+    public void Sam_ruch_napisu_nie_zmienia_nachylenia()
+    {
+        var box = new RectPx(56, 66, 162, 50);
+        var track = GlyphCoverBuilder.Build(Scene(1, 60, 70), box, [box], ["Hill"])!.Track!;
+        var field = new GlyphField(Scene(2, 77, 73), 0, 0);
+        var plan = GlyphFollow.Plan(track, 40, true, false, 17, 3, true);
+        var normal = GlyphFollow.Locate(track, field, plan, false);
+        Assert.True(normal is { IsConfident: true });
+        Assert.Equal(normal, GlyphFollow.Locate(track, field, plan, false, refineTilt: true));
+    }
+
     private static OcrBitmap Scene(int seed, int x, int y, int background = -1)
     {
         var frame = background >= 0 ? Solid(Width, Height, background) : Background(seed);

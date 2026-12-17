@@ -621,6 +621,10 @@
                       </StackPanel>
                     </Grid>
                   </CheckBox>
+                  <CheckBox x:Name="ChkWindowOnly" Content="Live tylko z okna gry" Margin="0,16,0,0"
+                            Checked="OnSettingChanged" Unchecked="OnSettingChanged" />
+                  <TextBlock Text="Gdy Windows nie udostępni obrazu okna, live poczeka. Powiadomienia z pulpitu pozostaną poza kadrem."
+                             Style="{StaticResource Text.Hint}" Margin="24,4,0,0" />
                   <CheckBox x:Name="ChkOverlayNotices" AutomationProperties.Name="Komunikaty w nakładce" Margin="0,16,0,0"
                             ToolTip="Krótkie ostrzeżenia nad grą — okno aplikacji jest w trakcie gry zwykle schowane."
                             Checked="OnOverlayNoticesChanged" Unchecked="OnOverlayNoticesChanged">
@@ -842,6 +846,14 @@
                     </StackPanel>
                   </Grid>
 
+                  <WrapPanel Margin="0,14,0,0">
+                    <Button x:Name="BtnZones" Content="Dopasuj do gry" Click="OnZonesClick" ui:Visuals.Glyph="&#xE7B3;"
+                            Style="{StaticResource Btn.Primary}" Margin="0,0,8,6" />
+                    <Button Content="Przygotuj grę" Click="OnPrepareGameClick" ui:Visuals.Glyph="&#xE896;" Margin="0,0,8,6" />
+                  </WrapPanel>
+                  <TextBlock x:Name="TxtZones" Style="{StaticResource Text.Hint}" Margin="0,0,0,10" />
+                  <ComboBox x:Name="CmbManageProfiles" AutomationProperties.Name="Profil do edycji"
+                            SelectionChanged="OnManagedProfileChanged" />
                   <TextBlock x:Name="TxtProfileNoWindow" Text="Wybierz okno z listy — pokażę, czy ta gra ma profil." Style="{StaticResource Text.Hint}" Margin="0,14,0,0" />
 
                   <StackPanel x:Name="PnlProfileMatched" Margin="0,14,0,0" Visibility="Collapsed">
@@ -1165,7 +1177,7 @@
                   </Border>
                   <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
                     <TextBlock Text="Dostawca tłumaczeń" Style="{StaticResource Text.CardTitle}" />
-                    <TextBlock Text="Słownik i cache działają zawsze lokalnie; dostawca dostaje tylko nowy, rozpoznany tekst — nigdy obraz." Style="{StaticResource Text.Hint}" FontSize="12" Margin="0,2,0,0" />
+                    <TextBlock Text="Dostawca otrzymuje tekst i kontekst tłumaczenia, bez obrazów. Poza trybem prywatnym DeepL może zapisać glosariusz na Twoim koncie." Style="{StaticResource Text.Hint}" FontSize="12" Margin="0,2,0,0" />
                   </StackPanel>
                 </Grid>
                 <ListBox x:Name="CmbProvider"
@@ -1226,7 +1238,7 @@
                   <PasswordBox x:Name="PwdApiKey" />
                   <Button x:Name="BtnSaveKey" Grid.Column="1" Content="Zapisz klucz" Style="{StaticResource Btn.Primary}" ui:Visuals.Glyph="&#xE74E;"
                           Click="OnSaveKeyClick" Margin="10,0,0,0" />
-                  <Button Grid.Column="2" Content="Testuj" ui:Visuals.Glyph="&#xE9D9;" Click="OnTestKeyClick" Margin="8,0,0,0" />
+                  <Button x:Name="BtnProviderTest" Grid.Column="2" Content="Testuj" ui:Visuals.Glyph="&#xE9D9;" Click="OnTestKeyClick" Margin="8,0,0,0" />
                   <Button x:Name="BtnDeleteKey" Grid.Column="3" Content="Usuń" Style="{StaticResource Btn.Danger}" ui:Visuals.Glyph="&#xE74D;"
                           Click="OnDeleteKeyClick" Margin="8,0,0,0" />
                 </Grid>
@@ -1268,7 +1280,10 @@
                 <StackPanel>
                   <TextBlock Text="Profil gry" Style="{StaticResource Text.Label}" />
                   <ComboBox x:Name="CmbProfile" SelectionChanged="OnSettingChanged" />
-                  <TextBlock Text="Bez profilu albo z profilem innej gry dobiera się sam po nazwie procesu; własny profil bez nazw procesów zostaje. Profil dla nowej gry utworzysz w sekcji Gra." Style="{StaticResource Field.Hint}" />
+                  <CheckBox x:Name="ChkPinProfile" Content="Zachowaj wybór przy zmianie gry" Margin="0,8,0,4"
+                            Checked="OnSettingChanged" Unchecked="OnSettingChanged" />
+                  <TextBlock Text="Bez przypięcia profil zależy od procesu gry. Nieznana gra używa ustawień ogólnych." Style="{StaticResource Field.Hint}" />
+                  <Button Content="Przygotuj grę" Click="OnPrepareGameClick" Margin="0,10,0,0" HorizontalAlignment="Left" />
                 </StackPanel>
                 <StackPanel Grid.Column="2">
                   <TextBlock Text="Postać gracza" Style="{StaticResource Text.Label}"

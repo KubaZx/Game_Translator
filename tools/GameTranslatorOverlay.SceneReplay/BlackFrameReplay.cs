@@ -27,9 +27,9 @@ internal static class BlackFrameReplay
     private const string After = "Garden clue opens the next door";
     private const int BlackPhaseMs = 2000;
 
-    public static int Run(string output)
+    public static int Run(string output, bool windowOnly = false)
     {
-        using var report = new Report(output);
+        using var report = new Report(output, windowOnly);
         return RunAsync(report).GetAwaiter().GetResult();
     }
 
@@ -54,13 +54,22 @@ internal static class BlackFrameReplay
             orchestrator.Initialize();
             if (!ocr.IsLanguageAvailable(settings.SourceLanguage)) throw new OcrLanguageNotAvailableException(settings.SourceLanguage);
             window = await TestWindow.CreateAsync();
-            await window.RenderAsync();
+            if (report.WindowOnly) await window.ShowBlackAsync(report);
+            else await window.RenderAsync();
             session = new LiveTranslationSession(orchestrator, ocr, window.Handle,
-                new LiveSessionOptions { RequireGameVisible = false, OcrUpscale = 1, EnableDiagnostics = true },
+                new LiveSessionOptions
+                {
+                    RequireGameVisible = false, OcrUpscale = 1, EnableDiagnostics = true,
+                    GameProcessId = Environment.ProcessId, WindowOnly = report.WindowOnly,
+                    UseGraphicsCapture = !report.WindowOnly,
+                },
                 report.Update, logging.CreateLogger("BlackFrameReplay"));
             session.Start();
-            await report.BeforeShown.Task.WaitAsync(TimeSpan.FromSeconds(20));
-            await window.ShowBlackAsync(report);
+            if (!report.WindowOnly)
+            {
+                await report.BeforeShown.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await window.ShowBlackAsync(report);
+            }
             await Task.Delay(BlackPhaseMs);
             await window.ShowAfterAsync(report);
             await report.AfterShown.Task.WaitAsync(TimeSpan.FromSeconds(15));
@@ -187,17 +196,31 @@ internal static class BlackFrameReplay
         public TaskCompletionSource BeforeShown { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource AfterShown { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public Report(string output)
+        public bool WindowOnly { get; }
+
+        public Report(string output, bool windowOnly)
         {
+            WindowOnly = windowOnly;
             _writer = new StreamWriter(new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
-            Write(new { type = "configuration", scenario = "black-frame", ocr = "windows", provider = "Mock", providerDelayMs = 200,
+            Write(new { type = "configuration", scenario = windowOnly ? "window-only" : "black-frame", ocr = "windows", provider = "Mock", providerDelayMs = 200,
                 privateCache = true, httpBlocked = true, blackPhaseMs = BlackPhaseMs,
-                scope = "Owned window; text screen, about 2 s of a uniform black frame, another text screen" });
+                scope = windowOnly ? "Owned window, black at start, WGC disabled, then text"
+                    : "Owned window; text screen, about 2 s of a uniform black frame, another text screen" });
         }
 
         private void Write(object data) { _writer.WriteLine(JsonSerializer.Serialize(new { elapsedMs = _clock.Elapsed.TotalMilliseconds, data })); _writer.Flush(); }
         public void Event(object value) { lock (_gate) Write(value); }
-        public void Phase(int phase) { lock (_gate) { _phase = phase; Write(new { type = "phase", phase }); } }
+        private double _phaseStartMs;
+        private double? _resumedMs;
+        public void Phase(int phase)
+        {
+            lock (_gate)
+            {
+                _phase = phase;
+                _phaseStartMs = _clock.Elapsed.TotalMilliseconds;
+                Write(new { type = "phase", phase });
+            }
+        }
 
         public void Update(LiveUpdate update)
         {
@@ -216,14 +239,19 @@ internal static class BlackFrameReplay
                 if (update.Blocks is { } blocks)
                 {
                     if (_phase == 0 && blocks.Any(static b => b.TranslatedText.Contains(Before))) BeforeShown.TrySetResult();
-                    if (_phase == 2 && blocks.Any(static b => b.TranslatedText.Contains(After))) AfterShown.TrySetResult();
+                    if (_phase == 2 && blocks.Any(static b => b.TranslatedText.Contains(After)))
+                    {
+                        _resumedMs ??= _clock.Elapsed.TotalMilliseconds - _phaseStartMs;
+                        AfterShown.TrySetResult();
+                    }
                 }
                 Write(new { type = "update", phase = _phase, usedScreen, update.ReadingScreen, hasBlocks = update.Blocks is not null,
                     blockCount = update.Blocks?.Count, update.ClearOverlay, update.HideOverlay });
             }
         }
 
-        public bool Valid => BeforeShown.Task.IsCompletedSuccessfully && AfterShown.Task.IsCompletedSuccessfully && !_stopped;
+        public bool Valid => (WindowOnly ? _blackPhaseUpdates > 0 : BeforeShown.Task.IsCompletedSuccessfully)
+            && AfterShown.Task.IsCompletedSuccessfully && !_stopped;
 
         public void End() { lock (_gate) _ended = true; }
 
@@ -232,9 +260,10 @@ internal static class BlackFrameReplay
             lock (_gate)
             {
                 var warned = _readingScreenUpdates > 0 || _warningTexts > 0;
-                var desired = Valid && _screenFallbackFrames == 0 && !warned;
+                var desired = Valid && _screenFallbackFrames == 0 && !warned && (!WindowOnly || _resumedMs is < 4000);
+                if (WindowOnly && exitCode == 0 && !desired) exitCode = 4;
                 Write(new { type = "summary", exitCode, reason, fixtureValid = Valid, expectedBehavior = desired,
-                    updates = _updates, screenFallbackFrames = _screenFallbackFrames, screenReadingWarning = warned,
+                    resumedMs = _resumedMs, updates = _updates, screenFallbackFrames = _screenFallbackFrames, screenReadingWarning = warned,
                     readingScreenUpdates = _readingScreenUpdates, warningTexts = _warningTexts, blackPhaseUpdates = _blackPhaseUpdates,
                     mockProviderRequests = usage.ApiRequests, mockProviderCharacters = usage.ApiCharacters });
                 Console.WriteLine($"BlackFrameReplay: {reason}; valid={Valid}; expected={desired}; screenFallbackFrames={_screenFallbackFrames}; warning={warned}.");

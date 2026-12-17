@@ -6,7 +6,13 @@ i noty o prawach autorskich są w folderze `licenses` w paczce z programem (w re
 licencją i notą), `MIT.txt`, `Apache-2.0.txt`, `SQLite-PublicDomain.txt` oraz noty platformy .NET
 (`DotNet-Runtime-LICENSE.txt`, `DotNet-Runtime-THIRD-PARTY-NOTICES.txt`).
 
-## Aplikacja
+## Aplikacja i czytnik CorpusTool
+
+Wersja portable zawiera aplikację i oddzielny program
+`CorpusTool/GameTranslatorOverlay.CorpusTool.exe`. Oba korzystają z bibliotek
+projektów Core i Infrastructure. Wspólny katalog `licenses` w głównym folderze
+paczki zawiera licencje dla obu programów. Czytnik UnityFS i dekoder bloków LZ4
+znajdują się w kodzie projektu w `tools/GameTranslatorOverlay.CorpusTool/Unity`.
 
 | Biblioteka | Wersja | Licencja | Zastosowanie |
 |---|---|---|---|

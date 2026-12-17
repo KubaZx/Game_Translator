@@ -291,7 +291,8 @@ public static class OverlayBlockRenderer
     }
 
     public static void LayoutNativeElement(
-        Border element, RectPx box, MonitorArea monitor, AppSettings settings, string? profileFont, double freeRightPx = 0)
+        Border element, RectPx box, MonitorArea monitor, AppSettings settings, string? profileFont, double freeRightPx = 0,
+        OverlaySlot? slot = null)
     {
         if (element.Child is not GameTextElement { Tag: GlyphCover cover } native) return;
         var scale = monitor.Scale;
@@ -356,6 +357,7 @@ public static class OverlayBlockRenderer
             };
             screenCentered = IsScreenCentered(cover, box, monitor, left, right);
             if (screenCentered) alignment = TextAlignment.Center;
+            if (slot is { AlignRight: true } && lines.Count == 1) alignment = TextAlignment.Right;
             anchor = alignment switch
             {
                 TextAlignment.Center => (lines.Average(static l => (l.InkLeft + l.InkRight) / 2) - cover.PatchX) / scale,
@@ -365,6 +367,11 @@ public static class OverlayBlockRenderer
             if (lines.Count > 1 && cover.LinePitch > 0) lineAdvance = cover.LinePitch / scale;
         }
 
+        var bounds = slot?.Bounds ?? monitor.Bounds;
+        var originX = (box.X + cover.PatchX - monitor.Bounds.X) / scale;
+        var originY = (box.Y + cover.PatchY - monitor.Bounds.Y) / scale;
+        if (slot is not null)
+            freeRightPx = alignment == TextAlignment.Right ? Math.Max(0, box.X - bounds.X) : Math.Max(0, bounds.Right - box.Right);
         var limit = lines.Count > 1
             ? Math.Max(1, available) * 1.08
             : alignment == TextAlignment.Center
@@ -386,6 +393,17 @@ public static class OverlayBlockRenderer
             limit = Math.Max(1, available) * 1.02;
             floor = 0.7;
         }
+        // Podział na kolumny wyznacza twardą granicę również dla tekstu znacznie
+        // dłuższego od oryginału. Uwzględniamy rzeczywisty obrys oraz cień glifów.
+        var margin = native.OutlineThickness + Math.Abs(native.ShadowOffset.X) + 1 / scale;
+        var start = (bounds.X - monitor.Bounds.X) / scale + margin;
+        var end = (bounds.Right - monitor.Bounds.X) / scale - margin;
+        var maxInk = Math.Max(1, end - start);
+        if (slot is not null)
+        {
+            limit = Math.Min(limit, maxInk);
+            floor = Math.Min(floor, 0.75);
+        }
         var natural = WidestLine(text, typeface, em);
         var fitted = natural > limit ? em * Math.Max(floor, limit / natural) : em;
         double wrap = 0;
@@ -400,9 +418,21 @@ public static class OverlayBlockRenderer
             }
         }
 
+        if (slot is not null && wrap > maxInk) wrap = maxInk;
         native.Typeface = typeface;
         native.EmSize = fitted;
-        native.SetLayout(anchor, baseline, alignment, wrap, lineAdvance);
+        var stretch = 1.0;
+        if (slot is not null && lines.Count <= 1 && natural > 0)
+        {
+            var width = natural * fitted / em;
+            if (width > maxInk) stretch = Math.Max(0.8, maxInk / width);
+            if (width * stretch > maxInk + 1 && native.IconCount == 0)
+            {
+                wrap = maxInk;
+                stretch = 1;
+            }
+        }
+        native.SetLayout(anchor, baseline, alignment, wrap, lineAdvance, stretch);
         var ink = native.InkBounds;
         if (!ink.IsEmpty)
         {
@@ -415,27 +445,55 @@ public static class OverlayBlockRenderer
             if (Math.Abs(shift) > 0.01)
             {
                 anchor += shift;
-                native.SetLayout(anchor, baseline, alignment, wrap, lineAdvance);
+                native.SetLayout(anchor, baseline, alignment, wrap, lineAdvance, stretch);
             }
         }
 
-        var originX = (box.X + cover.PatchX - monitor.Bounds.X) / scale;
-        var originY = (box.Y + cover.PatchY - monitor.Bounds.Y) / scale;
         ink = native.InkBounds;
         if (!ink.IsEmpty)
         {
-            var margin = native.OutlineThickness + Math.Max(0, native.ShadowOffset.X) + 2;
-            var overflowRight = originX + ink.Right + margin - monitor.Bounds.Width / scale;
-            var overflowLeft = -(originX + ink.Left - margin);
+            var overflowRight = originX + ink.Right - end;
+            var overflowLeft = start - originX - ink.Left;
             var nudge = overflowRight > 0 ? -overflowRight : overflowLeft > 0 ? overflowLeft : 0;
-            if (nudge != 0) native.SetLayout(anchor + nudge, baseline, alignment, wrap, lineAdvance);
+            var overflowBottom = originY + ink.Bottom - (bounds.Bottom - monitor.Bounds.Y) / scale + margin;
+            var overflowTop = (bounds.Y - monitor.Bounds.Y) / scale + margin - originY - ink.Top;
+            var dy = overflowBottom > 0 ? -overflowBottom : overflowTop > 0 ? overflowTop : 0;
+            if (nudge != 0 || dy != 0) native.SetLayout(anchor + nudge, baseline + dy, alignment, wrap, lineAdvance, stretch);
         }
+
+        // Łatka i litery dostają ten sam skos. Przycięcie pozostaje na rodzicu
+        // w układzie ekranu, więc przechył nie wchodzi na chronione ikony.
+        if (cover.Track is { Tilt: not 0 } tilted)
+        {
+            var pivot = (tilted.Width * 0.5 - tilted.Region.X) * tilted.Step / scale;
+            native.RenderTransform = new MatrixTransform(1, tilted.Tilt, 0, 1, 0, -tilted.Tilt * pivot);
+        }
+        else if (native.RenderTransform != Transform.Identity) native.RenderTransform = Transform.Identity;
 
         element.MinWidth = 0;
         element.MinHeight = 0;
         element.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         Canvas.SetLeft(element, originX);
         Canvas.SetTop(element, originY);
+        ClipToSlot(element, monitor, slot, originX, originY);
+    }
+
+    // Ograniczenie obejmuje też przezroczyste brzegi i rozmycie łatki. Współrzędne
+    // slotu są fizyczne, natomiast geometria WPF ma początek w lewym rogu elementu.
+    private static void ClipToSlot(Border element, MonitorArea monitor, OverlaySlot? slot, double x, double y)
+    {
+        if (slot is not { Bounds: var bounds })
+        {
+            element.Clip = null;
+            return;
+        }
+        var scale = monitor.Scale;
+        var clip = new Rect((bounds.X - monitor.Bounds.X) / scale - x, (bounds.Y - monitor.Bounds.Y) / scale - y,
+            bounds.Width / scale, bounds.Height / scale);
+        if (element.Clip is RectangleGeometry geometry && geometry.Rect == clip) return;
+        var cut = new RectangleGeometry(clip);
+        cut.Freeze();
+        element.Clip = cut;
     }
 
     private static (GlyphCoverLine Line, string Text)? WeightReference(GlyphCover cover, string text)
@@ -689,7 +747,7 @@ public static class OverlayBlockRenderer
 
     public static void PositionBlockElement(
         Border element, RectPx box, MonitorArea monitor, AppSettings settings, double pixelsPerDip,
-        IDictionary<string, string>? fitSignatures = null, string? fitKey = null)
+        IDictionary<string, string>? fitSignatures = null, string? fitKey = null, OverlaySlot? slot = null)
     {
         var scale = monitor.Scale;
         var cover = IsCoverPlacement(settings);
@@ -719,6 +777,11 @@ public static class OverlayBlockRenderer
         }
 
         element.MaxWidth = Math.Max(140, (monitor.Bounds.Right - box.X) / scale - 12);
+        if (slot is { } reserved)
+        {
+            var origin = Math.Max(reserved.Bounds.X, box.X - inset * scale);
+            element.MaxWidth = Math.Max(1, (reserved.Bounds.Right - origin) / scale);
+        }
 
         // Wtapianie: polski bywa ~20% dłuższy — zmniejszamy czcionkę, ale najwyżej do 85%
         // oryginału (dalej tekst wystaje poza łatkę, czytelny dzięki konturowi).
@@ -778,7 +841,15 @@ public static class OverlayBlockRenderer
             }
         }
 
-        Canvas.SetLeft(element, Math.Max(0, left));
+        left = Math.Max(0, left);
+        if (slot is { Bounds: var bounds })
+        {
+            left = Math.Max(left, (bounds.X - monitor.Bounds.X) / scale);
+            top = Math.Max((bounds.Y - monitor.Bounds.Y) / scale,
+                Math.Min(top, (bounds.Bottom - monitor.Bounds.Y) / scale - element.DesiredSize.Height));
+        }
+        Canvas.SetLeft(element, left);
         Canvas.SetTop(element, top);
+        ClipToSlot(element, monitor, slot, left, top);
     }
 }

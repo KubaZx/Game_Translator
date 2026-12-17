@@ -17,6 +17,24 @@
     <ProjectReference Include="..\GameTranslatorOverlay.Infrastructure\GameTranslatorOverlay.Infrastructure.csproj" />
   </ItemGroup>
 
+  <!-- The game reader runs out of process. Portable builds publish it separately.
+       Keep the same relative path for a normal Windows developer build. -->
+  <ItemGroup Condition="'$(OS)' == 'Windows_NT' and '$(RuntimeIdentifier)' == ''">
+    <ProjectReference Include="..\..\tools\GameTranslatorOverlay.CorpusTool\GameTranslatorOverlay.CorpusTool.csproj"
+                      ReferenceOutputAssembly="false" Private="false" />
+  </ItemGroup>
+  <Target Name="CopyOfflineReader" AfterTargets="Build"
+          Condition="'$(OS)' == 'Windows_NT' and '$(RuntimeIdentifier)' == '' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_ReaderBin>..\..\tools\GameTranslatorOverlay.CorpusTool\bin\$(Configuration)\net10.0</_ReaderBin>
+      <_ReaderBin Condition="'$(UseArtifactsOutput)' == 'true'">$(ArtifactsPath)\bin\GameTranslatorOverlay.CorpusTool\$(ArtifactsPivots)</_ReaderBin>
+    </PropertyGroup>
+    <ItemGroup>
+      <_ReaderFiles Include="$(_ReaderBin)\*.dll;$(_ReaderBin)\GameTranslatorOverlay.CorpusTool.exe;$(_ReaderBin)\GameTranslatorOverlay.CorpusTool.deps.json;$(_ReaderBin)\GameTranslatorOverlay.CorpusTool.runtimeconfig.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ReaderFiles)" DestinationFolder="$(TargetDir)CorpusTool" SkipUnchangedFiles="true" />
+  </Target>
+
   <ItemGroup>
     <PackageReference Include="H.NotifyIcon.Wpf" Version="2.4.1" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.10" />

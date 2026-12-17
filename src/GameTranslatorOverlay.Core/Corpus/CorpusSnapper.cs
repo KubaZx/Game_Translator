@@ -57,6 +57,7 @@ public sealed record CorpusMatch(CorpusEntry Entry, double Score, CorpusMatchKin
     public string CorpusKey { get; init; } = string.Empty;
     public bool IsLabel { get; init; }
     public bool IsPrefix { get; init; }
+    public string? SpeakerCacheKey { get; init; }
     internal int TextId { get; init; } = -1;
 }
 
@@ -359,7 +360,16 @@ public sealed class CorpusSnapper(CorpusIndex index, CorpusSnapOptions? options 
     private CorpusMatch? SnapLine(string key, bool allowFragment, bool allowPrefix)
     {
         var prefix = SpeakerPrefixLength(key);
-        if (prefix > 0 && SnapKey(key[prefix..].TrimStart(), allowFragment, allowPrefix) is { } withoutSpeaker) return withoutSpeaker;
+        if (prefix > 0 && SnapKey(key[prefix..].TrimStart(), allowFragment, allowPrefix) is { } withoutSpeaker)
+        {
+            var speaker = CorpusText.LooseKey(key[..(prefix - 1)]);
+            var variant = Index.Variant(withoutSpeaker.CorpusKey, speaker);
+            return variant is null ? withoutSpeaker : withoutSpeaker with
+            {
+                Entry = variant,
+                SpeakerCacheKey = CorpusTranslationKey.ForSpeaker(variant),
+            };
+        }
         return SnapKey(key, allowFragment, allowPrefix);
     }
 

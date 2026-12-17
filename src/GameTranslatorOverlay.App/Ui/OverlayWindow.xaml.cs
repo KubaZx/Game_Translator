@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Diagnostics;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -48,6 +49,43 @@ public partial class OverlayWindow : Window
 
     /// <summary>Czy okno jest realnie wykluczone z przechwytywania ekranu.</summary>
     public bool IsCaptureExclusionActive { get; private set; }
+
+    /// <summary>Granice gry i strefy zarezerwowane przez profil, w pikselach ekranu.</summary>
+    public RectPx GameBounds { get; set; }
+    public IReadOnlyList<RectPx> ProtectedAreas { get; set; } = [];
+
+    /// <summary>Od wejścia aktualizacji na wątek UI do pierwszego Rendering WPF.
+    /// Pomija sam ruch, ukrytą nakładkę i treść wycofaną przed klatką.</summary>
+    public Action<double>? FirstFrameMs { get; set; }
+    private long? _pendingFrame;
+
+    private void AwaitFrame(long submitted)
+    {
+        if (FirstFrameMs is null || _hiddenByUser || !IsVisible || RootCanvas.Children.Count == 0) return;
+        if (!_pendingFrame.HasValue) CompositionTarget.Rendering += OnFirstFrame;
+        _pendingFrame = submitted;
+    }
+
+    private void CancelFrame()
+    {
+        if (!_pendingFrame.HasValue) return;
+        CompositionTarget.Rendering -= OnFirstFrame;
+        _pendingFrame = null;
+    }
+
+    private void OnFirstFrame(object? sender, EventArgs e)
+    {
+        var start = _pendingFrame;
+        CancelFrame();
+        if (start.HasValue && IsVisible && !_hiddenByUser && RootCanvas.Children.Count > 0)
+            FirstFrameMs?.Invoke(Stopwatch.GetElapsedTime(start.Value).TotalMilliseconds);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        CancelFrame();
+        base.OnClosed(e);
+    }
 
     public string? ProfileFontFamily
     {
@@ -149,9 +187,10 @@ public partial class OverlayWindow : Window
         return element;
     }
 
-    private void PositionBlockElement(Border element, RectPx box, MonitorArea monitor, AppSettings settings, string? fitKey = null) =>
+    private void PositionBlockElement(Border element, RectPx box, MonitorArea monitor, AppSettings settings, string? fitKey = null,
+        OverlaySlot? slot = null) =>
         OverlayBlockRenderer.PositionBlockElement(
-            element, box, monitor, settings, VisualTreeHelper.GetDpi(this).PixelsPerDip, _liveFit, fitKey);
+            element, box, monitor, settings, VisualTreeHelper.GetDpi(this).PixelsPerDip, _liveFit, fitKey, slot);
 
     /// <summary>Jednorazowe wyświetlenie bloków z tłumaczenia ręcznego (auto-ukrywane).</summary>
     public void ShowBlocks(
@@ -194,6 +233,8 @@ public partial class OverlayWindow : Window
     /// </summary>
     public void UpdateLiveBlocks(IReadOnlyList<LiveDisplayBlock> blocks, AppSettings settings)
     {
+        var submitted = Stopwatch.GetTimestamp();
+        var changed = false;
         // Warstwy ręczna i napisów nie mogą zalegać pod aktualizacjami live.
         ClearManualBlocks();
         ClearSubtitle();
@@ -208,14 +249,18 @@ public partial class OverlayWindow : Window
         _monitor = Displays.FromRect(overall);
         var monitor = _monitor;
         _liveBlocksForLayout = blocks;
+        var viewport = GameBounds.IsEmpty ? monitor.Bounds : GameBounds.Intersect(monitor.Bounds);
+        var cells = blocks.Select(static b => new OverlayCell(b.ScreenBox, b.PreservesValue)).ToArray();
 
         var hideIdentical = HidesIdenticalText(settings);
         var incomingKeys = blocks
-            .Where(b => !(hideIdentical && b.SameAsSource))
+            .Where(b => !(hideIdentical && b.SameAsSource) && viewport.IntersectsWith(b.ScreenBox)
+                && !ProtectedAreas.Any(area => area.IntersectsWith(b.ScreenBox)))
             .Select(static b => b.Key)
             .ToHashSet(StringComparer.Ordinal);
         foreach (var staleKey in _liveElements.Keys.Where(key => !incomingKeys.Contains(key)).ToList())
         {
+            CancelFrame();
             RemoveLiveElement(staleKey);
         }
 
@@ -228,13 +273,23 @@ public partial class OverlayWindow : Window
         foreach (var block in blocks)
         {
             if (!incomingKeys.Contains(block.Key)) continue;
+            var slot = OverlayRows.Resolve(new OverlayCell(block.ScreenBox, block.PreservesValue), cells, viewport,
+                ProtectedAreas, block.Cover);
+            if (slot.Bounds.IsEmpty)
+            {
+                RemoveLiveElement(block.Key);
+                continue;
+            }
             if (UsesNativeCover(settings, block.Cover))
             {
-                UpdateNativeBlock(block, settings, monitor);
+                if (!_liveElements.TryGetValue(block.Key, out var shownElement)
+                    || GetText(shownElement) != block.TranslatedText) changed = true;
+                UpdateNativeBlock(block, settings, monitor, slot);
                 continue;
             }
             if (_liveElements.TryGetValue(block.Key, out var existing) && IsNative(existing))
             {
+                changed = true;
                 ReplaceLiveElement(block.Key, CreateBlockElement(
                     BoxText(block), settings, monitor.Scale, block.LineHeight,
                     block.ColorRgb, block.BackgroundRgb, block.OutlineRgb, block.Texture, fadeIn: false));
@@ -242,18 +297,19 @@ public partial class OverlayWindow : Window
                 if (block.Texture is not null) _liveTextures[block.Key] = block.Texture;
                 _liveColors[block.Key] = (block.ColorRgb, block.BackgroundRgb, block.OutlineRgb);
                 SetQualityMark(_liveElements[block.Key], settings.ShowsQualityMark(block.QualityIssues));
-                PositionBlockElement(_liveElements[block.Key], block.ScreenBox, monitor, settings, block.Key);
+                PositionBlockElement(_liveElements[block.Key], block.ScreenBox, monitor, settings, block.Key, slot);
                 continue;
             }
 
             // Istniejący dymek aktualizujemy W MIEJSCU — także przy zmianie rozmiaru oryginału
             // (najechany element menu rośnie): czcionka i łatka skalują się jak napis w grze,
-            // bez odtwarzania i fade-inu. Fade-in dostają tylko naprawdę nowe bloki.
+            // bez odtwarzania i fade-inu.
             if (_liveElements.TryGetValue(block.Key, out var element))
             {
                 element.Tag = block.LineHeight;
                 if (GetText(element) != BoxText(block))
                 {
+                    changed = true;
                     SetText(element, BoxText(block));
                 }
 
@@ -277,9 +333,10 @@ public partial class OverlayWindow : Window
             }
             else
             {
+                changed = true;
                 element = CreateBlockElement(
                     BoxText(block), settings, monitor.Scale, block.LineHeight,
-                    block.ColorRgb, block.BackgroundRgb, block.OutlineRgb, block.Texture);
+                    block.ColorRgb, block.BackgroundRgb, block.OutlineRgb, block.Texture, fadeIn: false);
                 element.Tag = block.LineHeight;
                 _liveElements[block.Key] = element;
                 if (block.Texture is not null) _liveTextures[block.Key] = block.Texture;
@@ -288,16 +345,17 @@ public partial class OverlayWindow : Window
             }
 
             SetQualityMark(element, settings.ShowsQualityMark(block.QualityIssues));
-            PositionBlockElement(element, block.ScreenBox, monitor, settings, block.Key);
+            PositionBlockElement(element, block.ScreenBox, monitor, settings, block.Key, slot);
         }
 
         CoverMonitor(monitor);
         ShowIfAllowed();
+        if (changed) AwaitFrame(submitted);
     }
 
     private static string BoxText(LiveDisplayBlock block) => OverlayBlockRenderer.BoxText(block.TranslatedText, block.Cover);
 
-    private void UpdateNativeBlock(LiveDisplayBlock block, AppSettings settings, MonitorArea monitor)
+    private void UpdateNativeBlock(LiveDisplayBlock block, AppSettings settings, MonitorArea monitor, OverlaySlot slot)
     {
         var cover = block.Cover!;
         if (_liveElements.TryGetValue(block.Key, out var element) && IsNative(element))
@@ -318,7 +376,6 @@ public partial class OverlayWindow : Window
             }
             else
             {
-                created.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)));
                 _liveElements[block.Key] = created;
                 RootCanvas.Children.Add(created);
             }
@@ -328,22 +385,7 @@ public partial class OverlayWindow : Window
             _liveFit.Remove(block.Key);
             element = created;
         }
-        LayoutNativeElement(element, block.ScreenBox, monitor, settings, ProfileFontFamily, FreeSpaceRight(block, monitor));
-    }
-
-    private double FreeSpaceRight(LiveDisplayBlock block, MonitorArea monitor)
-    {
-        var box = block.ScreenBox;
-        var free = (double)(monitor.Bounds.Right - box.Right);
-        foreach (var other in _liveBlocksForLayout)
-        {
-            if (ReferenceEquals(other, block)) continue;
-            var o = other.ScreenBox;
-            var overlap = Math.Min(o.Bottom, box.Bottom) - Math.Max(o.Y, box.Y);
-            if (overlap < box.Height * 0.3 || o.X < box.Right - 2) continue;
-            free = Math.Min(free, o.X - box.Right);
-        }
-        return Math.Max(0, free);
+        LayoutNativeElement(element, block.ScreenBox, monitor, settings, ProfileFontFamily, slot: slot);
     }
 
     private IReadOnlyList<LiveDisplayBlock> _liveBlocksForLayout = [];
@@ -387,6 +429,7 @@ public partial class OverlayWindow : Window
     public void ShowSubtitle(
         string text, RectPx gameWindowBounds, AppSettings settings, bool preserveLifetime = false, bool qualityWarning = false)
     {
+        var submitted = Stopwatch.GetTimestamp();
         text = GameTranslatorOverlay.Core.Vision.InlineIcons.Replace(text, GameTranslatorOverlay.Core.Vision.InlineIcons.SymbolReplacement);
         // Removing one source from an existing subtitle must neither restart its
         // timer nor bring an already expired subtitle back onto the screen.
@@ -405,6 +448,7 @@ public partial class OverlayWindow : Window
         }
 
         var subtitleText = (TextBlock)_subtitleElement.Child;
+        var changed = subtitleText.Text != text;
         subtitleText.Text = text;
         subtitleText.FontSize = SubtitleFontSize(settings);
         _subtitleQualityWarning = qualityWarning;
@@ -413,6 +457,7 @@ public partial class OverlayWindow : Window
 
         CoverMonitor(monitor);
         ShowIfAllowed();
+        if (changed) AwaitFrame(submitted);
 
         if (!preserveLifetime)
         {
@@ -582,6 +627,7 @@ public partial class OverlayWindow : Window
         _subtitleTimer.Stop();
         if (_subtitleElement is not null)
         {
+            CancelFrame();
             RootCanvas.Children.Remove(_subtitleElement);
             _subtitleElement = null;
         }
@@ -590,6 +636,8 @@ public partial class OverlayWindow : Window
 
     private void ClearLiveBlocks()
     {
+        if (_liveElements.Count > 0) CancelFrame();
+        _liveBlocksForLayout = [];
         foreach (var element in _liveElements.Values)
         {
             RootCanvas.Children.Remove(element);
@@ -604,6 +652,8 @@ public partial class OverlayWindow : Window
 
     public void ClearBlocks(bool preserveUserHidden = false)
     {
+        CancelFrame();
+        _liveBlocksForLayout = [];
         _manualClearTimer.Stop();
         _subtitleTimer.Stop();
         RootCanvas.Children.Clear();
@@ -641,6 +691,7 @@ public partial class OverlayWindow : Window
         else
         {
             _hiddenByUser = true;
+            CancelFrame();
             Hide();
         }
     }

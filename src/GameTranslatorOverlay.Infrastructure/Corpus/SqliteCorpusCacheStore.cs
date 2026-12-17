@@ -1,7 +1,7 @@
 using GameTranslatorOverlay.Core.Caching;
 using GameTranslatorOverlay.Infrastructure.Caching;
 
-namespace GameTranslatorOverlay.CorpusTool.Translation;
+namespace GameTranslatorOverlay.Infrastructure.Corpus;
 
 public sealed class SqliteCorpusCacheStore(SqliteTranslationCache cache) : ICorpusCacheStore
 {

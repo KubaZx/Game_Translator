@@ -50,7 +50,7 @@ internal static class Program
     {
         if (args.Contains("--help"))
         {
-            Console.WriteLine("SceneReplay --output NOWY.jsonl [--scenario displayed|inflight|noisy|aba|churn|stop|local-reading|reading-jitter|reading-whiff|ocr-timing|local-occlusion|local-occlusion-hover|local-occlusion-inflight|moving-text|position-jitter|hud-motion|hud-motion-whiff|hud-motion-small-whiff|stale-junk|stale-junk-ghost|stale-texture|stale-newtext|stale-busy|stale-fade|stale-dim|stale-newdirty|stale-present-junk|stale-blink|typing|typing-nohold|pan-cut|motion-occlusion|motion-blur|quality-mark|quality-mark-clean|provider-failure|settings-change|manual-correction|black-frame] [--ocr scripted|windows]\n" +
+            Console.WriteLine("SceneReplay --output NOWY.jsonl [--scenario displayed|inflight|noisy|aba|churn|stop|saturation|local-reading|reading-jitter|reading-whiff|ocr-timing|local-occlusion|local-occlusion-hover|local-occlusion-inflight|moving-text|position-jitter|hud-motion|hud-motion-whiff|hud-motion-small-whiff|stale-junk|stale-junk-ghost|stale-texture|stale-newtext|stale-busy|stale-fade|stale-dim|stale-newdirty|stale-present-junk|stale-blink|typing|typing-nohold|pan-cut|motion-occlusion|motion-blur|quality-mark|quality-mark-clean|provider-failure|settings-change|manual-correction|black-frame|window-only] [--ocr scripted|windows]\n" +
                 "  --scenario ui-fonts --font-path sync|background (przestoj watku UI przy starcie live i nowym napisie)\n" +
                 "  [--provider-delay-ms 0..5000] [--phase-ms 0..200] [--ocr-delay-ms 100..600 only ocr-timing]\n" +
                 "  [--early-read-ms 0..250 only displayed|inflight|noisy|aba|churn|stop; 0 = bez wczesnego odczytu]\n" +
@@ -163,6 +163,13 @@ internal static class Program
                 }
             }
             if (output is null) throw new ArgumentException("Wymagany nowy plik --output.");
+            if (scenario == "saturation")
+            {
+                if (args.Length != 4 && !(args.Length == 6 && args.Contains("--ocr") && ocrMode == "scripted"))
+                    throw new ArgumentException("saturation accepts only --output, --scenario and optional --ocr scripted.");
+                using var saturation = new Report(output, scenario, "scripted", 2000, 0);
+                return RunAsync(saturation, scenario, "scripted", 2000, 0, null, null).GetAwaiter().GetResult();
+            }
             if ((fontPath is not null) != (scenario == "ui-fonts"))
                 throw new ArgumentException("--scenario ui-fonts wymaga --font-path sync|background (i tylko on je przyjmuje).");
             if (scenario == "ui-fonts")
@@ -232,11 +239,11 @@ internal static class Program
                     throw new ArgumentException("HUD motion uses Windows OCR and Mock 200; optional timing overrides are not supported.");
                 return StaticHudReplay.Run(output, scenario != "hud-motion", scenario == "hud-motion-small-whiff");
             }
-            if (scenario == "black-frame")
+            if (scenario is "black-frame" or "window-only")
             {
                 if (providerDelaySpecified || phaseSpecified || ocrDelaySpecified || (args.Contains("--ocr") && ocrMode != "windows"))
                     throw new ArgumentException("black-frame uses Windows OCR and Mock 200; timing overrides are not supported.");
-                return BlackFrameReplay.Run(output);
+                return BlackFrameReplay.Run(output, windowOnly: scenario == "window-only");
             }
             if (scenario is "typing" or "typing-nohold")
             {
@@ -344,7 +351,8 @@ internal static class Program
         var settings = new AppSettings { Provider = MockTranslationProvider.ProviderName, PrivateMode = true, ActiveProfileId = null, OcrUpscale = 1 };
         using var logging = LoggerFactory.Create(static b => b.SetMinimumLevel(LogLevel.Warning));
         using var http = new HttpClient(new NoNetworkHandler());
-        var ocr = new ObservedOcr(ocrMode == "windows" ? new WindowsOcrProvider() : new ScriptedOcr(scenario == "noisy"), report);
+        var saturated = scenario == "saturation";
+        var ocr = new ObservedOcr(ocrMode == "windows" ? new WindowsOcrProvider() : new ScriptedOcr(scenario == "noisy", saturated), report);
         var usage = new UsageTracker();
         var orchestrator = new TranslationOrchestrator(settings, new SqliteTranslationCache(paths.DatabasePath),
             new GlossaryService(), GlossaryCatalog.CreateDefault(paths), ProfileCatalog.CreateDefault(paths),
@@ -358,21 +366,32 @@ internal static class Program
         var reason = "completed";
         try
         {
-            sceneWindow = await SceneWindow.CreateAsync(expandedScenes: scenario == "churn");
+            sceneWindow = await SceneWindow.CreateAsync(expandedScenes: scenario == "churn" || saturated);
             await sceneWindow.ChangeAsync(1, report);
             session = new LiveTranslationSession(orchestrator, ocr, sceneWindow.Handle,
                 new LiveSessionOptions
                 {
                     RequireGameVisible = false, OcrUpscale = 1, EnableDiagnostics = true,
+                    WindowOnly = saturated,
                     EarlyKnownReadDelay = earlyReadMs is { } earlyMs ? TimeSpan.FromMilliseconds(earlyMs) : SessionDefaults.EarlyKnownReadDelay,
                     QuickStabilityDelay = quickStableMs is { } quickMs ? TimeSpan.FromMilliseconds(quickMs) : SessionDefaults.QuickStabilityDelay,
                 },
-                report.Update, logging.CreateLogger("SceneReplay"));
+                update => report.Update(update, usage), logging.CreateLogger("SceneReplay"));
             session.Start();
             await report.InitialDisplayed.Task.WaitAsync(TimeSpan.FromSeconds(20));
             if (phaseMs > 0) await Task.Delay(phaseMs);
             await sceneWindow.ChangeAsync(2, report);
-            if (scenario == "inflight")
+            if (saturated)
+            {
+                // Wait for reservations, not OCR callbacks. A local probe may precede
+                // actual dispatch by several frames, especially on cold startup.
+                await AwaitReservationAsync(usage, Middle.Length);
+                await sceneWindow.ChangeAsync(3, report);
+                await AwaitReservationAsync(usage, Middle.Length + Final.Length);
+                await sceneWindow.ChangeAsync(4, report, isFinal: true, mixed: true);
+                await report.FinalDisplayed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            }
+            else if (scenario == "inflight")
             {
                 await report.MiddleOcr.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 // OCR just returned to the real session; Mock uses the configured delay.
@@ -420,7 +439,7 @@ internal static class Program
             {
                 await report.MiddleDisplayed.Task.WaitAsync(TimeSpan.FromSeconds(20));
             }
-            if (scenario is not ("noisy" or "stop")) await Task.Delay(3000); // Observe whether a cleared old block returns on later updates.
+            if (scenario is not ("noisy" or "stop" or "saturation")) await Task.Delay(3000); // Observe whether a cleared old block returns on later updates.
         }
         catch (Exception ex)
         {
@@ -456,9 +475,22 @@ internal static class Program
         }
         if (exitCode == 0 && scenario == "stop" && !report.HasCleanStop(usage))
         { exitCode = 4; reason = "stop_invariants_failed"; }
+        if (exitCode == 0 && saturated && !report.SaturationPassed(usage))
+        { exitCode = 4; reason = "saturation_invariants_failed"; }
         if (report.ScreenFallback) { exitCode = 4; reason = "screen_fallback_observed"; }
         report.Finish(exitCode, reason, usage);
         return exitCode;
+    }
+
+    private static async Task AwaitReservationAsync(UsageTracker usage, int characters)
+    {
+        var start = Stopwatch.GetTimestamp();
+        while (usage.ReservedApiCharacters != characters)
+        {
+            if (usage.ApiRequests != 1 || Stopwatch.GetElapsedTime(start).TotalSeconds > 5)
+                throw new TimeoutException("Both earlier requests must still be active.");
+            await Task.Delay(5);
+        }
     }
 
     private sealed class NoNetworkHandler : HttpMessageHandler
@@ -486,7 +518,7 @@ internal static class Program
 
     // Scripted OCR is deliberate: real captured pixels determine the scene, not mutable UI state.
     // Geometry/text are synthetic. This mode tests session lifetime, not Windows OCR accuracy.
-    private sealed class ScriptedOcr(bool noisyMiddle) : IOcrProvider
+    private sealed class ScriptedOcr(bool noisyMiddle, bool saturation) : IOcrProvider
     {
         public string Name => "Scripted OCR from captured background";
         public int MaxImageDimension => 4096;
@@ -504,6 +536,18 @@ internal static class Program
             var scene = Math.Clamp((int)Math.Round((background - 20) / 18.0) + 1, 1, 7);
             var text = noisyMiddle && scene == 2 ? NoisyMiddle : SceneText(scene);
             var box = new RectPx(bitmap.Width / 12, bitmap.Height / 3, bitmap.Width * 5 / 6, bitmap.Height / 10);
+            if (saturation && scene == 4)
+            {
+                box = new RectPx(bitmap.Width * 58 / 940, bitmap.Height * 160 / 560,
+                    bitmap.Width * 600 / 940, bitmap.Height * 45 / 560);
+                // Two distinct rows. The warm label moved from the first row to the
+                // second so an old survivor cannot pass for a newly emitted cache hit.
+                var lower = new RectPx(bitmap.Width * 58 / 940, bitmap.Height * 350 / 560,
+                    bitmap.Width * 135 / 940, bitmap.Height * 45 / 560);
+                return Task.FromResult(new OcrResult([
+                    new OcrLine(text, box, [new OcrWord(text, box)]),
+                    new OcrLine(Initial, lower, [new OcrWord(Initial, lower)])], languageTag));
+            }
             return Task.FromResult(new OcrResult([new OcrLine(text, box, [new OcrWord(text, box)])], languageTag));
         }
     }
@@ -541,7 +585,7 @@ internal static class Program
             thread.Start();
             return await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
         }
-        public async Task ChangeAsync(int scene, Report report, bool isFinal = false)
+        public async Task ChangeAsync(int scene, Report report, bool isFinal = false, bool mixed = false)
         {
             var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             await window.Dispatcher.InvokeAsync(() =>
@@ -550,6 +594,11 @@ internal static class Program
                 window.Background = new SolidColorBrush(Color.FromRgb(gray, gray, gray));
                 text.Foreground = Brushes.White;
                 text.Text = SceneText(scene);
+                if (mixed)
+                    ((Grid)window.Content).Children.Add(new TextBlock
+                    {
+                        Text = Initial, Foreground = Brushes.White, FontSize = 34, Margin = new Thickness(60, 350, 40, 40),
+                    });
                 report.Event(new { type = "scene_mutated", scene });
                 EventHandler? handler = null;
                 handler = (_, _) =>
@@ -584,6 +633,8 @@ internal static class Program
         private long? _reservedBeforeStop, _reservedAfterCompletion;
         private int _postStopUpdateCallbacks;
         private bool _stopPreconditionMet;
+        private bool _mixedOcr, _knownWhileFull, _mixedFinal;
+        private double? _knownWhileFullMs;
         private readonly Dictionary<int, int> _ocrScenes = [];
         public bool ScreenFallback { get; private set; }
         public TaskCompletionSource InitialDisplayed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -606,7 +657,9 @@ internal static class Program
                 phaseMeaning = "Requested wait after InitialDisplayed before the first scene 2 change; actual interval includes dispatch/render scheduling",
                 capture = "own-window-only", actualOverlayWindow = false, backgroundGrays = Enumerable.Range(1, 7).Select(scene => 20 + 18 * (scene - 1)).ToArray(),
                 sceneIntervalMs = scenario is ("aba" or "churn") ? 650 : (int?)null,
-                concurrencyMeaning = "This fixture records completed Mock requests, not active concurrency; hard cap is tested by BoundedTranslationWorkTests",
+                concurrencyMeaning = scenario == "saturation"
+                    ? "The first mixed-scene callback must show the cached lower row while both obsolete Mock reservations remain outstanding."
+                    : "This fixture records completed Mock requests, not active concurrency; hard cap is tested by BoundedTranslationWorkTests",
                 timingMeaning = "From WPF Rendering event to session callback; not physical display latency",
                 noisyMiddle = scenario == "noisy", noisyFixtureMeaningful = JunkFilter.IsMeaningful(NoisyMiddle),
                 noisyFixtureQuality = ReadingQuality.Score(TextNormalizer.Normalize(NoisyMiddle)), initialFixtureQuality = ReadingQuality.Score(Initial),
@@ -637,10 +690,11 @@ internal static class Program
                 foreach (var scene in scenes) _ocrScenes[scene] = _ocrScenes.GetValueOrDefault(scene) + 1;
                 if (scenes.Contains(2)) _firstMiddleOcrAt ??= _clock.Elapsed.TotalMilliseconds;
                 if (scenes.Contains(3)) GardenOcr.TrySetResult();
+                if (_scenario == "saturation" && lineCount == 2 && scenes.Contains(4) && scenes.Contains(1)) _mixedOcr = true;
                 Write(new { type = "ocr_completed", scenes, lineCount, width, height, containsMiddle = scenes.Contains(2) });
             }
         }
-        // Reservation getters stay in stop-only methods so older baseline assemblies
+        // Reservation getters stay in stop/saturation-only methods so older baseline assemblies
         // can still run the other scenarios when only this tool's binary is replaced.
         public bool ValidateStopPrecondition(UsageTracker usage)
         {
@@ -679,7 +733,29 @@ internal static class Program
             lock (_gate) return _stopPreconditionMet && _shutdownMs is not null
                 && _reservedAfterCompletion == 0 && usage.ApiRequests == 1 && _postStopUpdateCallbacks == 0;
         }
-        public void Update(LiveUpdate update)
+        private void ObserveSaturation(LiveUpdate update, UsageTracker usage, double now, int[] published)
+        {
+            if (!_mixedOcr || _finalChangeAt is not { } changed || update.WindowBounds.IsEmpty
+                || update.Blocks is not { } blocks) return;
+            var known = blocks.Any(b => ClassifyText(b.TranslatedText) == 1
+                && b.ScreenBox.Y > update.WindowBounds.Y + update.WindowBounds.Height / 2);
+            if (published.Contains(4)) _mixedFinal = known && published.Length == 2;
+            if (!known || _knownWhileFullMs is not null) return;
+            _knownWhileFullMs = now - changed;
+            var reserved = usage.ReservedApiCharacters;
+            var completed = usage.ApiRequests;
+            _knownWhileFull = published.Length == 1 && completed == 1 && reserved == Middle.Length + Final.Length;
+            Write(new { type = "saturation_known", expectedReservedCharacters = Middle.Length + Final.Length,
+                reservedCharacters = reserved, completedMockRequests = completed, knownMs = _knownWhileFullMs, passed = _knownWhileFull });
+        }
+
+        public bool SaturationPassed(UsageTracker usage)
+        {
+            lock (_gate) return _knownWhileFull && _mixedFinal && usage.CacheHits > 0
+                && usage.ApiRequests == 4 && usage.ReservedApiCharacters == 0;
+        }
+
+        public void Update(LiveUpdate update, UsageTracker usage)
         {
             lock (_gate)
             {
@@ -695,15 +771,17 @@ internal static class Program
                 var middle = update.Blocks?.Any(b => ClassifyText(b.TranslatedText) == 2) ?? false;
                 var final = update.Blocks?.Any(b => ClassifyText(b.TranslatedText) == 3) ?? false;
                 var publishedScenes = update.Blocks?.Select(b => ClassifyText(b.TranslatedText)).Where(scene => scene > 0).Distinct().ToArray() ?? [];
-                var containsObsoleteScene = publishedScenes.Any(scene => scene != _currentScene);
+                var mixed = _scenario == "saturation" && _currentScene == 4;
+                if (mixed) ObserveSaturation(update, usage, now, publishedScenes);
+                var containsObsoleteScene = publishedScenes.Any(scene => scene != _currentScene && !(mixed && scene == 1));
                 if (_changeAt is not null && containsObsoleteScene) _staleSceneCallbacks++;
-                if (_finalChangeAt is not null && publishedScenes.Any(scene => scene != _finalTargetScene)) _obsoleteCallbacksAfterFinal++;
+                if (_finalChangeAt is not null && containsObsoleteScene) _obsoleteCallbacksAfterFinal++;
                 if (update.ClearOverlay || update.HideOverlay || update.Stopped) _oldVisible = false;
                 // MainWindow applies Blocks after Hide/Clear; a block list can show the window again.
                 if (update.Blocks is not null && !update.Stopped) _oldVisible = old;
                 if (_changeAt is not null && !_oldVisible && !_oldRemoved) { _oldRemovedAt = now; _oldRemoved = true; }
-                if (_oldRemoved && old) _oldReturns++;
-                if (_changeAt is not null && old) _oldCallbacksAfterChange++;
+                if (_oldRemoved && old && !mixed) _oldReturns++;
+                if (_changeAt is not null && old && !mixed) _oldCallbacksAfterChange++;
                 if (_changeAt is not null) _reusedAfterChange += update.Diagnostics?.ReusedBlocks ?? 0;
                 if (old && _changeAt is null)
                 {
@@ -751,6 +829,8 @@ internal static class Program
                     shutdownMs = _shutdownMs, postStopUpdateCallbacks = _postStopUpdateCallbacks,
                     reservedCharactersBeforeStop = _reservedBeforeStop, reservedApiCharactersAfterCompletion = _reservedAfterCompletion,
                     stopPreconditionMet = _scenario == "stop" ? _stopPreconditionMet : (bool?)null,
+                    knownWhileFull = _scenario == "saturation" ? _knownWhileFull : (bool?)null,
+                    knownMs = _knownWhileFullMs, mixedFinal = _scenario == "saturation" ? _mixedFinal : (bool?)null,
                     obsoleteCallbacksAfterFinalScene = _obsoleteCallbacksAfterFinal, finalTargetScene = _finalTargetScene,
                     finalFreshPublished = _finalReadyAt is not null, ocrScenes = _ocrScenes,
                     abaReturnAfterFirstOcrMs = _scenario == "aba" ? _finalChangeAt - _firstMiddleOcrAt : null,

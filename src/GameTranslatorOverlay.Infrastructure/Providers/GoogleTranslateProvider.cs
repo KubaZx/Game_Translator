@@ -21,7 +21,7 @@ public sealed class GoogleTranslateProvider(
     HttpClient httpClient,
     Func<string?> apiKeyAccessor,
     GoogleTranslateOptions? options = null,
-    ILogger<GoogleTranslateProvider>? logger = null) : ITranslationProvider, IWarmableTranslationProvider
+    ILogger<GoogleTranslateProvider>? logger = null) : IContextualTranslationProvider, IWarmableTranslationProvider
 {
     public const string ProviderName = "Google";
     private const string Endpoint = "https://translation.googleapis.com/language/translate/v2";
@@ -34,10 +34,16 @@ public sealed class GoogleTranslateProvider(
 
     internal static string MapLanguage(string language) => language.Trim().ToLowerInvariant();
 
-    public async Task<IReadOnlyList<string>> TranslateBatchAsync(
+    public Task<IReadOnlyList<string>> TranslateBatchAsync(
+        IReadOnlyList<string> texts, string sourceLanguage, string targetLanguage,
+        CancellationToken cancellationToken = default) =>
+        TranslateWithContextAsync(texts, sourceLanguage, targetLanguage, TranslationContext.Empty, cancellationToken);
+
+    public async Task<IReadOnlyList<string>> TranslateWithContextAsync(
         IReadOnlyList<string> texts,
         string sourceLanguage,
         string targetLanguage,
+        TranslationContext context,
         CancellationToken cancellationToken = default)
     {
         if (texts.Count == 0) return [];
@@ -65,6 +71,7 @@ public sealed class GoogleTranslateProvider(
                 MapError,
                 _logger,
                 cancellationToken,
+                beforeSend: context.Budget?.ForRequest(chunk.Sum(static t => t.Length)),
                 isRetryable: static failure =>
                     (failure.StatusCode == 429 && !IsDailyQuota(failure)) || failure.StatusCode >= 500).ConfigureAwait(false);
 

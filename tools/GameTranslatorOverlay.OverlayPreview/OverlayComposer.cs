@@ -6,6 +6,7 @@ using GameTranslatorOverlay.App.Interop;
 using GameTranslatorOverlay.App.Ui;
 using GameTranslatorOverlay.Core.Ocr;
 using GameTranslatorOverlay.Core.Text;
+using GameTranslatorOverlay.Core.Vision;
 using GameTranslatorOverlay.Infrastructure.Settings;
 using WpfTextBlock = System.Windows.Controls.TextBlock;
 
@@ -32,6 +33,7 @@ internal static class OverlayComposer
         var fitSignatures = new Dictionary<string, string>(StringComparer.Ordinal);
         var layoutWatch = System.Diagnostics.Stopwatch.StartNew();
         var elements = new List<(PreviewBlock Block, Border Element)>();
+        var cells = analysis.Blocks.Select(static b => new OverlayCell(b.Box, b.PreservesValue)).ToArray();
         foreach (var block in analysis.Blocks)
         {
             if (block.Translation is { } voted && block.Cover is { } voteCover)
@@ -43,12 +45,14 @@ internal static class OverlayComposer
             if (OverlayBlockRenderer.HidesIdenticalText(settings)
                 && string.Equals(TextNormalizer.Normalize(translation), TextNormalizer.Normalize(block.Text), StringComparison.OrdinalIgnoreCase))
                 continue;
+            var slot = OverlayRows.Resolve(new OverlayCell(block.Box, block.PreservesValue), cells, bounds, [], block.Cover);
+            if (slot.Bounds.IsEmpty) continue;
             Border element;
             if (OverlayBlockRenderer.UsesNativeCover(settings, block.Cover))
             {
                 element = OverlayBlockRenderer.CreateNativeElement(translation, block.Cover!, scale);
                 canvas.Children.Add(element);
-                OverlayBlockRenderer.LayoutNativeElement(element, block.Box, monitor, settings, profileFont, FreeSpaceRight(block, analysis.Blocks, width));
+                OverlayBlockRenderer.LayoutNativeElement(element, block.Box, monitor, settings, profileFont, slot: slot);
             }
             else
             {
@@ -59,7 +63,7 @@ internal static class OverlayComposer
                 element.Tag = block.LineHeight;
                 OverlayBlockRenderer.SetQualityMark(element, settings.ShowsQualityMark(block.Quality));
                 canvas.Children.Add(element);
-                OverlayBlockRenderer.PositionBlockElement(element, block.Box, monitor, settings, scale, fitSignatures, block.Key);
+                OverlayBlockRenderer.PositionBlockElement(element, block.Box, monitor, settings, scale, fitSignatures, block.Key, slot);
             }
             elements.Add((block, element));
         }
@@ -75,21 +79,6 @@ internal static class OverlayComposer
 
         var rendered = elements.Select(e => Describe(e.Block, e.Element, scale)).ToList();
         return new RenderedOverlay(Pixels.FromSource(target), rendered, layoutMs);
-    }
-
-    private static double FreeSpaceRight(PreviewBlock block, IReadOnlyList<PreviewBlock> all, int frameWidth)
-    {
-        var box = block.Box;
-        double free = frameWidth - box.Right;
-        foreach (var other in all)
-        {
-            if (ReferenceEquals(other, block)) continue;
-            var o = other.Box;
-            var overlap = Math.Min(o.Bottom, box.Bottom) - Math.Max(o.Y, box.Y);
-            if (overlap < box.Height * 0.3 || o.X < box.Right - 2) continue;
-            free = Math.Min(free, o.X - box.Right);
-        }
-        return Math.Max(0, free);
     }
 
     private static RenderedBlock Describe(PreviewBlock block, Border element, double scale)

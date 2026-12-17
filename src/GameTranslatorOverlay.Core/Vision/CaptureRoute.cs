@@ -42,8 +42,11 @@ public sealed class CaptureRoute
 
     public bool NoPrintWindow { get; private set; }
 
-    public bool ShouldTryPrintWindow(TimeSpan now) =>
-        !NoPrintWindow || _recoveryStreak > 0 || now >= _nextProbeAt;
+    public bool ShouldTryPrintWindow(TimeSpan now, bool awaitingWindow = false) =>
+        !NoPrintWindow || _recoveryStreak > 0 || now >= _nextProbeAt
+        // At startup a loading screen can look exactly like a broken PrintWindow.
+        // Probe more often only when the user has no usable alternative capture.
+        || awaitingWindow && now >= _nextProbeAt - ProbeInterval + TimeSpan.FromMilliseconds(400);
 
     public CaptureVerdict Observe(PrintOutcome outcome, bool gameVisible, TimeSpan now, Func<bool> screenIsUniform)
     {

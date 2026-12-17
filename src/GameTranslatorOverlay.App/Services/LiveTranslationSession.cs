@@ -3,6 +3,7 @@ using System.IO;
 using GameTranslatorOverlay.App.Capture;
 using GameTranslatorOverlay.App.Interop;
 using GameTranslatorOverlay.Core.Ocr;
+using GameTranslatorOverlay.Core.Profiles;
 using GameTranslatorOverlay.Core.Text;
 using GameTranslatorOverlay.Core.Translation;
 using GameTranslatorOverlay.Core.Usage;
@@ -18,6 +19,7 @@ public sealed record LiveDisplayBlock(
 {
     public GlyphCover? Cover { get; init; }
 
+    public bool PreservesValue { get; init; }
     public bool SameAsSource { get; init; }
 
     public TranslationQualityFlags QualityIssues { get; init; }
@@ -186,6 +188,13 @@ public sealed class LiveSessionOptions
     public double MotionFps { get; init; } = 10;
 
     public bool UseGraphicsCapture { get; init; } = true;
+    public IReadOnlyList<GameZone> Zones { get; init; } = [];
+    public bool WindowOnly { get; init; }
+
+    public int? GameProcessId { get; init; }
+
+    public bool TrackSignTilt { get; init; } = Environment.GetEnvironmentVariable("GTO_TRACK_SIGN_TILT") == "1";
+    public Func<bool> SubtitleMode { get; init; } = static () => false;
 
     public bool PreferGraphicsCapture { get; init; }
 
@@ -225,6 +234,10 @@ public sealed class LiveTranslationSession(
     ILogger logger) : IDisposable
 {
     private readonly CancellationTokenSource _cts = new();
+
+    private bool IsOriginalWindow() => NativeMethods.IsWindow(gameWindowHandle)
+        && (options.GameProcessId is not { } expected
+            || NativeMethods.GetWindowThreadProcessId(gameWindowHandle, out var actual) != 0 && actual == expected);
     private readonly Lock _lifetimeGate = new();
     private bool _disposed;
     private readonly BoundedTranslationWork<IReadOnlyList<TranslationOutcome>> _translationWork = new(2);
@@ -266,7 +279,11 @@ public sealed class LiveTranslationSession(
     private readonly GraphicsFrameTrust _graphicsTrust = new();
     private readonly EarlyReadGate _earlyRead = new(options.EarlyKnownReadDelay);
     private EarlyCarry? _earlyCarry;
-    private int _screenFrameStreak;
+    private bool _windowUnavailable;
+    private bool _busyPause;
+    private long _processingPipeline;
+    private long _captureStarted;
+    private bool _partialMeasured;
     private readonly GamePauseGate _pauseGate = new();
     private readonly LiveFailureBackoff _backoff = new();
     private readonly LiveErrorTally _errors = new();
@@ -334,11 +351,11 @@ public sealed class LiveTranslationSession(
     private sealed record PendingTextArea(string Key, RectPx Box, int TextRgb, int BackgroundRgb);
 
     private sealed record EarlyRead(
-        OcrResult Ocr, double OcrMs, IReadOnlyDictionary<string, TranslationOutcome> Known, bool LocalOnly);
+        OcrResult Ocr, double OcrMs, IReadOnlyDictionary<string, TranslationOutcome?> Probe, bool LocalOnly, long PipelineVersion);
 
     private sealed record EarlyCarry(
         OcrBitmap Frame, OcrBitmap? Native, double ScaleBack, RectPx Region, bool Partial, RectPx FrameRect,
-        EarlyRead Read, TimeSpan At);
+        EarlyRead Read, TimeSpan At, long CaptureStarted, long CaptureMs, bool ScreenFallback);
 
     private static readonly TimeSpan EarlyCarryGrace = TimeSpan.FromMilliseconds(250);
     private readonly List<PendingTextArea> _pendingTextAreas = [];
@@ -373,6 +390,7 @@ public sealed class LiveTranslationSession(
     private readonly OverlayNoticePolicy _notices = new();
 
     private readonly LiveCorrectionInbox _corrections = new();
+    private long _correctionRevision;
 
     public bool IsRunning => _loop is { IsCompleted: false };
 
@@ -505,6 +523,7 @@ public sealed class LiveTranslationSession(
                 kv.Value.Texture)
             {
                 Cover = kv.Value.Cover,
+                PreservesValue = kv.Value.PreservesValue,
                 SameAsSource = IsIdentity(kv.Value),
                 QualityIssues = kv.Value.QualityIssues,
             })
@@ -627,7 +646,7 @@ public sealed class LiveTranslationSession(
             {
                 var cycleStart = clock.Elapsed;
 
-                if (!NativeMethods.IsWindow(gameWindowHandle))
+                if (!IsOriginalWindow())
                 {
                     EmitStopped("Okno gry zostało zamknięte — tryb live zatrzymany.", clock, LiveStopReason.WindowClosed);
                     return;
@@ -652,6 +671,11 @@ public sealed class LiveTranslationSession(
                     stabilizer.ForceDirty(clock.Elapsed);
                 }
 
+                if (_busyPause)
+                {
+                    ResetSceneState(stabilizer);
+                    _busyPause = false;
+                }
                 switch (_pauseGate.Observe(ReadGameVisibility()))
                 {
                     case GamePauseTransition.Paused:
@@ -769,6 +793,9 @@ public sealed class LiveTranslationSession(
 
     private void ResetSceneState(ChangeStabilizer stabilizer)
     {
+        _earlyRead.Clear();
+        _earlyCarry = null;
+        _pendingDirtyRegion = null;
         _previousGrid = null;
         _changeDetector.Reset();
         _motionDeadline.Reset();
@@ -858,7 +885,11 @@ public sealed class LiveTranslationSession(
     {
         try
         {
-            return CaptureGameFrameCore();
+            if (!IsOriginalWindow()) return (null, false);
+            var result = CaptureGameFrameCore();
+            if (IsOriginalWindow()) return result;
+            result.Bitmap?.Dispose();
+            return (null, false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -884,13 +915,16 @@ public sealed class LiveTranslationSession(
             if (trusted == GraphicsFrameVerdict.Use) return (AcceptGraphicsFrame(graphics), false);
             graphics.Frame.Dispose();
         }
-        if (!_route.ShouldTryPrintWindow(now)) return FallbackFrame(null, now);
+        var awaitingWindow = options.WindowOnly && (_windowUnavailable || !_graphicsTrust.Proven);
+        if (!_route.ShouldTryPrintWindow(now, awaitingWindow)) return FallbackFrame(null, now);
 
         var visible = ReadGameVisibility() == GameVisibilityState.Visible;
         var (printed, outcome) = ScreenCapture.PrintWindowFrame(gameWindowHandle);
         System.Drawing.Bitmap? comparison = null;
         var verdict = _route.Observe(outcome, visible, now, () =>
         {
+            // No desktop reads in strict mode, including diagnostic comparisons.
+            if (options.WindowOnly) return false;
             comparison = ScreenCapture.CaptureWindowScreen(gameWindowHandle);
             return comparison is null || ScreenCapture.LooksBlank(comparison);
         });
@@ -906,7 +940,6 @@ public sealed class LiveTranslationSession(
         {
             case CaptureFrameChoice.Printed:
                 comparison?.Dispose();
-                _screenFrameStreak = 0;
                 _lastSource = CaptureSourceKind.PrintWindow;
                 return (printed, false);
             case CaptureFrameChoice.Skip:
@@ -923,7 +956,7 @@ public sealed class LiveTranslationSession(
     {
         if (GraphicsCapture() is not { } source || source.SinceLastFrame >= GraphicsCaptureStaleAfter
             || (requireNewFrame && source.FrameCount == _capturedGraphicsFrame)
-            || !NativeMethods.IsWindow(gameWindowHandle) || NativeMethods.IsIconic(gameWindowHandle))
+            || !IsOriginalWindow() || NativeMethods.IsIconic(gameWindowHandle))
         {
             return null;
         }
@@ -952,7 +985,6 @@ public sealed class LiveTranslationSession(
     {
         _fastTrackFrame = graphics.Count;
         _capturedGraphicsFrame = graphics.Count;
-        _screenFrameStreak = 0;
         _lastSource = CaptureSourceKind.GraphicsCapture;
         return graphics.Frame;
     }
@@ -964,6 +996,7 @@ public sealed class LiveTranslationSession(
         {
             var trusted = _graphicsTrust.Observe(GraphicsFrameIsUniform(graphics.Frame), printWindowWorks: false, visible, () =>
             {
+                if (options.WindowOnly) return true;
                 comparison ??= ScreenCapture.CaptureWindowScreen(gameWindowHandle);
                 return comparison is null || ScreenCapture.LooksBlank(comparison);
             });
@@ -978,26 +1011,20 @@ public sealed class LiveTranslationSession(
             _graphicsCaptureUnavailable = true;
             logger.LogInformation("Windows Graphics Capture oddaje pusty obraz, choć na ekranie widać grę — do końca tej sesji live czyta zrzut ekranu");
         }
-        if (!visible)
+        if (!visible || options.WindowOnly)
         {
             comparison?.Dispose();
             return (null, false);
         }
         var screen = comparison ?? ScreenCapture.CaptureWindowScreen(gameWindowHandle);
         if (screen is null) return (null, false);
-        _screenFrameStreak++;
-        if (ScreenReadConfirmed) _route.NoteScreenFrame(now);
+        _route.NoteScreenFrame(now);
         _lastSource = CaptureSourceKind.ScreenCapture;
         return (screen, true);
     }
 
-    private const int ScreenFallbackWarningStreak = 6;
-
-    private bool ScreenReadConfirmed =>
-        !options.UseGraphicsCapture || _graphicsCaptureUnavailable || _screenFrameStreak >= ScreenFallbackWarningStreak;
-
     private bool ShouldWarnScreenFallback(bool usedScreenFallback) =>
-        usedScreenFallback && !_warnedAboutScreenFallback && ScreenReadConfirmed;
+        usedScreenFallback && !_warnedAboutScreenFallback;
 
     private bool FastTrackReady =>
         _lastFrameMoving && _graphicsCapture is { IsClosed: false } && TracksBlocks
@@ -1088,7 +1115,9 @@ public sealed class LiveTranslationSession(
         RectPx? earlyDirty = null;
         EarlyRead? carriedRead = null;
 
-        var captureStartedTimestamp = Stopwatch.GetTimestamp();
+        _processingPipeline = orchestrator.PipelineVersion;
+        _partialMeasured = false;
+        var captureStartedTimestamp = _captureStarted = Stopwatch.GetTimestamp();
         var sampledAt = clock.Elapsed;
         var captureWatch = Stopwatch.StartNew();
         var (bitmap, usedScreenFallback) = CaptureGameFrame();
@@ -1097,7 +1126,19 @@ public sealed class LiveTranslationSession(
             captureMs = captureWatch.ElapsedMilliseconds;
             if (bitmap is null)
             {
+                if (options.WindowOnly && !_windowUnavailable)
+                {
+                    _windowUnavailable = true;
+                    ResetSceneState(stabilizer);
+                    Emit(new LiveUpdate("Live wstrzymany — czekam na obraz z okna gry. Zrzut ekranu wyłączony.",
+                        ClearOverlay: true, HideOverlay: true), cancellationToken);
+                }
                 return (0, 0, 0, false);
+            }
+            if (_windowUnavailable)
+            {
+                _windowUnavailable = false;
+                stabilizer.ForceDirty(clock.Elapsed);
             }
             orchestrator.Latency.Record(LatencyStage.Capture, captureWatch.Elapsed.TotalMilliseconds);
 
@@ -1177,6 +1218,7 @@ public sealed class LiveTranslationSession(
             if (shouldProcess)
             {
                 var carry = !early && !forceProcess && !heartbeatDue && _earlyCarry is { } kept
+                    && kept.ScreenFallback == usedScreenFallback && kept.Read.PipelineVersion == _processingPipeline
                     && kept.FrameRect == frameRect && clock.Elapsed - kept.At <= options.StabilityDelay + EarlyCarryGrace
                     ? kept
                     : null;
@@ -1196,6 +1238,12 @@ public sealed class LiveTranslationSession(
                     // nachodzą — do PUNKTU STAŁEGO: unia z blokiem może dosunąć region do
                     // kolejnego bloku (łańcuch), a blok objęty tylko częściowo zostałby
                     // ucięty w OCR i zdublowany na nakładce.
+                    foreach (var zone in options.Zones)
+                    {
+                        if (zone.Kind != GameZoneKind.Dialogue) continue;
+                        var field = zone.Project(frameRect);
+                        if (dirtyRegion.IntersectsWith(field)) dirtyRegion = dirtyRegion.Union(field);
+                    }
                     var expanded = LiveBlockSurvival.PartialOcrSeed(
                         dirtyRegion, LiveBlockSurvival.UnconfirmedRegion(_displayed.Values), frameRect, 24);
                     bool grew;
@@ -1249,6 +1297,8 @@ public sealed class LiveTranslationSession(
 
                 if (carry is not null)
                 {
+                    captureStartedTimestamp = _captureStarted = carry.CaptureStarted;
+                    captureMs = carry.CaptureMs;
                     frameForOcr = carry.Frame;
                     nativeForOcr = carry.Native;
                     ocrScaleBack = carry.ScaleBack;
@@ -1277,7 +1327,7 @@ public sealed class LiveTranslationSession(
                         using var scaled = ScreenCapture.Rescale(source, factor);
                         frameForOcr = ScreenCapture.ToOcrBitmap(scaled);
                         ocrScaleBack = 1.0 / factor;
-                        if (!usedScreenFallback && options.BuildGlyphCovers() && orchestrator.StreamsPartialResults)
+                        if (!usedScreenFallback && source.Width * (long)source.Height <= 1_000_000)
                             nativeForOcr = ScreenCapture.ToOcrBitmap(source);
                     }
                     else
@@ -1296,7 +1346,7 @@ public sealed class LiveTranslationSession(
             {
                 earlyRead = frameForOcr is null
                     ? null
-                    : await ProbeKnownTextAsync(frameForOcr, ocrScaleBack, ocrRegion, partialOcr, capturedFrameRect, cancellationToken)
+                    : await ProbeKnownTextAsync(frameForOcr, ocrScaleBack, ocrRegion, partialOcr, capturedFrameRect, clock, cancellationToken)
                         .ConfigureAwait(false);
             }
             finally
@@ -1308,7 +1358,7 @@ public sealed class LiveTranslationSession(
             {
                 if (earlyRead is not null && frameForOcr is not null)
                     _earlyCarry = new EarlyCarry(frameForOcr, nativeForOcr, ocrScaleBack, ocrRegion, partialOcr, capturedFrameRect,
-                        earlyRead, clock.Elapsed);
+                        earlyRead, clock.Elapsed, captureStartedTimestamp, captureMs, usedScreenFallback);
                 return (changedFraction, strongFraction, significantFraction, false);
             }
             stabilizer.Reset();
@@ -1508,6 +1558,13 @@ public sealed class LiveTranslationSession(
         foreach (var (key, block) in _displayed)
         {
             if (IsIdentity(block) || _lostReads.IsPending(key) || _presentByTracking.Contains(key) || unread.Contains(key)) continue;
+            // HUD, menu and dialogue stay in screen space during camera motion.
+            if (GameZone.At(options.Zones, block.WindowRelativeBox, frameRect) is
+                GameZoneKind.Interface or GameZoneKind.Menu or GameZoneKind.Dialogue)
+            {
+                _tracks.Remove(key);
+                continue;
+            }
             if (block.Cover is not { Track: { } track } cover)
             {
                 if (isMoving && bitmap is not null && !(_blockFingerprints.TryGetValue(key, out var reference) && reference.FrameRect == frameRect
@@ -1542,7 +1599,9 @@ public sealed class LiveTranslationSession(
                     return;
                 }
                 var field = new GlyphField(job.Region, job.Area.X, job.Area.Y);
-                var match = GlyphFollow.Locate(job.Track, field, job.Plan, refreshOnly);
+                var match = GlyphFollow.Locate(job.Track, field, job.Plan, refreshOnly,
+                    refineTilt: options.TrackSignTilt && renderPatches && job.Cover.Lines.Count == 1
+                        && job.Cover.Icons.Count == 0 && !job.Block.PreservesValue);
                 outcomes[i] = new TrackOutcome(match, GlyphFollow.Follow(job.Cover, match, job.Region, job.Area, renderPatches), Unchanged: false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
@@ -1934,7 +1993,7 @@ public sealed class LiveTranslationSession(
     {
         void EnsureCurrent()
         {
-            if (abandonGeneration is { } generation && (!_sceneValidity.IsCurrent(generation) || _pendingTextGone))
+            if (abandonGeneration is { } generation && (orchestrator.PipelineVersion != _processingPipeline || !_sceneValidity.IsCurrent(generation) || _pendingTextGone))
                 throw new SceneSupersededException();
         }
 
@@ -1979,6 +2038,13 @@ public sealed class LiveTranslationSession(
                 }
                 checkedScene = true;
                 EnsureCurrent();
+                // Apply the player's edits on the session thread while a remote
+                // translation is pending. Never race the dictionaries from the UI.
+                if (abandonGeneration is not null && _corrections.Arrived.IsCompleted)
+                {
+                    await ApplyCorrectionsAsync(clock, cancellationToken).ConfigureAwait(false);
+                    EnsureCurrent();
+                }
             }
             var result = await operation.ConfigureAwait(false);
             // Close the gap between the last periodic check and a slow response.
@@ -2091,9 +2157,19 @@ public sealed class LiveTranslationSession(
     private void CheckSceneWhileBusyCore(Stopwatch clock, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!NativeMethods.IsWindow(gameWindowHandle) || NativeMethods.IsIconic(gameWindowHandle))
+        if (!IsOriginalWindow() || NativeMethods.IsIconic(gameWindowHandle))
         {
             InvalidateUnavailableScene(cancellationToken);
+            return;
+        }
+        if (_pauseGate.IsPaused || _pauseGate.Observe(ReadGameVisibility()) == GamePauseTransition.Paused)
+        {
+            if (!_busyPause)
+            {
+                _busyPause = true;
+                InvalidateUnavailableScene(cancellationToken);
+                Emit(new LiveUpdate("Live wstrzymany — gra w tle", ClearOverlay: true, HideOverlay: true), cancellationToken);
+            }
             return;
         }
         var sampledAt = clock.Elapsed;
@@ -2260,6 +2336,11 @@ public sealed class LiveTranslationSession(
             }).ToList();
         }
 
+        if (options.Zones.Count > 0)
+        {
+            lines = lines.Where(line => GameZone.At(options.Zones, line.Box, capturedFrameRect) != GameZoneKind.Protected).ToArray();
+        }
+
         // Komunikat nakładki odfiltrowujemy już na poziomie linii: zgrupowany z tekstem gry
         // („⚠ Brak klucza DeepL” nad „Chapter 3”) przestałby przypominać komunikat i poszedłby
         // do dostawcy. Sprawdzenie na blokach niżej zostaje jako druga ochrona.
@@ -2268,33 +2349,49 @@ public sealed class LiveTranslationSession(
         return lines;
     }
 
+    private IReadOnlyList<TextBlock> GroupByZone(IReadOnlyList<OcrLine> lines, RectPx frameRect)
+    {
+        if (options.Zones.Count == 0) return TextBlockGrouper.Group(lines);
+        // Keep dialogue and game-world text out of neighbouring UI columns.
+        var groups = lines.GroupBy(line => GameZone.At(options.Zones, line.Box, frameRect));
+        return groups.SelectMany(group => group.Key == GameZoneKind.Menu
+            ? group.Select(line => new TextBlock(line.Text, line.Box, [line]))
+            : TextBlockGrouper.Group(group.ToArray())).OrderBy(b => b.Box.Y).ThenBy(b => b.Box.X).ToArray();
+    }
+
     private async Task<EarlyRead?> ProbeKnownTextAsync(
         OcrBitmap frame, double scaleBack, RectPx ocrRegion, bool partialOcr, RectPx capturedFrameRect,
-        CancellationToken cancellationToken)
+        Stopwatch clock, CancellationToken cancellationToken)
     {
+        var generation = _sceneValidity.Generation;
         var watch = Stopwatch.StartNew();
-        var ocr = await ocrProvider.RecognizeAsync(frame, orchestrator.SourceLanguage, cancellationToken).ConfigureAwait(false);
+        var operation = ocrProvider.RecognizeAsync(frame, orchestrator.SourceLanguage, cancellationToken);
+        var ocr = await AwaitWithSceneChecksAsync(operation, clock, cancellationToken).ConfigureAwait(false);
+        if (!_sceneValidity.IsCurrent(generation) || orchestrator.PipelineVersion != _processingPipeline) return null;
         var ocrMs = watch.Elapsed.TotalMilliseconds;
         orchestrator.Latency.Record(LatencyStage.Ocr, ocrMs);
 
         var lines = WindowLines(ocr, frame, scaleBack, ocrRegion, partialOcr, capturedFrameRect);
-        var texts = TextBlockSplitter.SplitLabels(TextBlockGrouper.Group(lines),
+        var texts = TextBlockSplitter.SplitLabels(GroupByZone(lines, capturedFrameRect),
                 box => BlockColorSampler.SampleColors(frame.PixelsBgra32, frame.Width, frame.Height, frame.Stride,
-                    GlyphCoverBuilder.ToSampleBox(box, ocrRegion, scaleBack)).TextRgb)
+                    GlyphCoverBuilder.ToSampleBox(box, ocrRegion, scaleBack)).TextRgb, preserveValues: options.RenderGlyphCovers())
             .Select(static block => block.Text)
             .Where(orchestrator.ShouldTranslateLive)
             .Distinct(StringComparer.Ordinal)
             .ToList();
-        var known = new Dictionary<string, TranslationOutcome>(texts.Count, StringComparer.Ordinal);
-        if (texts.Count == 0) return new EarlyRead(ocr, ocrMs, known, LocalOnly: false);
+        var probe = new Dictionary<string, TranslationOutcome?>(texts.Count, StringComparer.Ordinal);
+        if (texts.Count == 0) return new EarlyRead(ocr, ocrMs, probe, false, _processingPipeline);
 
-        var local = await orchestrator.TranslateLocalAsync(texts, cancellationToken).ConfigureAwait(false);
-        for (var i = 0; i < texts.Count; i++)
+        try
         {
-            if (local[i] is not { } outcome) return new EarlyRead(ocr, ocrMs, new Dictionary<string, TranslationOutcome>(), LocalOnly: false);
-            known[texts[i]] = outcome;
+            var local = await TranslateLocalWithSceneChecksAsync(texts, generation, clock, cancellationToken).ConfigureAwait(false);
+            for (var i = 0; i < texts.Count; i++) probe[texts[i]] = local[i];
+            return new EarlyRead(ocr, ocrMs, probe, local.All(static x => x is not null), _processingPipeline);
         }
-        return new EarlyRead(ocr, ocrMs, known, LocalOnly: true);
+        catch (SceneSupersededException)
+        {
+            return null;
+        }
     }
 
     private async Task ProcessFrameAsync(
@@ -2304,6 +2401,7 @@ public sealed class LiveTranslationSession(
         EarlyRead? early = null)
     {
         var generation = _sceneValidity.Generation;
+        var correctionRevision = _correctionRevision;
         _frameWarningGeneration = orchestrator.QualityWarnings.Generation;
         var ocrWatch = Stopwatch.StartNew();
         var ocrChecksBefore = _diagnosticSceneChecks;
@@ -2329,7 +2427,7 @@ public sealed class LiveTranslationSession(
         }
         var ocrSceneChecks = _diagnosticSceneChecks - ocrChecksBefore;
         var ocrSceneCheckMs = _diagnosticSceneCheckMs - ocrCheckMsBefore;
-        if (!_sceneValidity.IsCurrent(generation) || _pendingTextGone)
+        if (orchestrator.PipelineVersion != _processingPipeline || !_sceneValidity.IsCurrent(generation) || _pendingTextGone)
         {
             _refreshAfterBusyChanges = true;
             _frameDiscarded = true;
@@ -2339,12 +2437,12 @@ public sealed class LiveTranslationSession(
 
         var lines = WindowLines(ocrResult, frame, scaleBack, ocrRegion, partialOcr, capturedFrameRect);
 
-        var blocks = TextBlockSplitter.SplitLabels(KeepConfirmedSplit(TextBlockGrouper.Group(lines)),
+        var blocks = TextBlockSplitter.SplitLabels(KeepConfirmedSplit(GroupByZone(lines, capturedFrameRect)),
                 box => BlockColorSampler.SampleColors(frame.PixelsBgra32, frame.Width, frame.Height, frame.Stride,
-                    GlyphCoverBuilder.ToSampleBox(box, ocrRegion, scaleBack)).TextRgb)
+                    GlyphCoverBuilder.ToSampleBox(box, ocrRegion, scaleBack)).TextRgb, preserveValues: options.RenderGlyphCovers())
             .Where(block => orchestrator.ShouldTranslateLive(block.Text))
             .ToList();
-        var keyed = LiveBlockKeyer.AssignKeys(blocks, orchestrator.CorpusIdentity);
+        var keyed = LiveBlockKeyer.AssignKeys(blocks, orchestrator.CorpusIdentity, _displayed, partialOcr ? ocrRegion : null);
 
         // Diagnostyka whiffów OCR (tylko narzędzia dev): pełny przebieg nie widzi NIC,
         // choć nakładka ma bloki — zapisujemy klatkę, żeby odróżnić zepsuty capture
@@ -2428,7 +2526,7 @@ public sealed class LiveTranslationSession(
                 if (ghost is { } g)
                 {
                     var ghostSimilarity = TextSimilarity.Ratio(candidate.NormalizedText, g.Block.SourceText);
-                    if (ghostSimilarity >= JitterSimilarityThreshold)
+                    if (ghostSimilarity >= JitterSimilarityThreshold && LiveReadingStabilizer.IsSameText(g.Block.SourceText, candidate.NormalizedText))
                     {
                         if (_ghosts.Remove(g.Key, out var revived) && revived.InSubtitle) restoredSubtitleKeys.Add(g.Key);
                         reused[g.Key] = g.Block with { Misses = 0 };
@@ -2447,7 +2545,10 @@ public sealed class LiveTranslationSession(
             }
 
             var (oldKey, old) = match.Value;
-            var decision = _readings.Observe(oldKey, old.SourceText, candidate.NormalizedText);
+            var fullFieldChanged = !usedScreenFallback && !_pixelsUnchangedAtCapture.Contains(oldKey)
+                && old.WindowRelativeBox.Intersect(ocrRegion) == old.WindowRelativeBox
+                && !_presentAtCapture.Contains(oldKey) && !_presentByTracking.Contains(oldKey);
+            var decision = _readings.Observe(oldKey, old.SourceText, candidate.NormalizedText, fullFieldChanged);
             if (decision == LiveReadingDecision.Keep
                 && LiveReadingStabilizer.IsUnrelatedDirtierReading(old.SourceText, candidate.NormalizedText)
                 && !_pixelsUnchangedAtCapture.Contains(oldKey))
@@ -2462,7 +2563,7 @@ public sealed class LiveTranslationSession(
             observedReadingKeys.Add(oldKey);
             if (decision == LiveReadingDecision.Replace)
             {
-                if (!LiveReadingStabilizer.IsVariantOf(old.SourceText, candidate.NormalizedText)) replacedKeys.Add(oldKey);
+                if (!LiveReadingStabilizer.IsSameText(old.SourceText, candidate.NormalizedText)) replacedKeys.Add(oldKey);
                 if (HoldsTypingPrefix(candidate)) continue;
                 inheritFrom[candidate.Key] = old;
                 accepted.Add(candidate);
@@ -2578,8 +2679,8 @@ public sealed class LiveTranslationSession(
                         throw new SceneSupersededException();
                 }
                 var texts = keyed.Select(static k => k.Block.Text).ToList();
-                var local = early is { } carried && texts.TrueForAll(carried.Known.ContainsKey)
-                    ? texts.Select(text => (TranslationOutcome?)carried.Known[text]).ToList()
+                var local = early is { } carried && texts.TrueForAll(carried.Probe.ContainsKey)
+                    ? texts.Select(text => carried.Probe[text]).ToList()
                     : await TranslateLocalWithSceneChecksAsync(texts, generation, clock, cancellationToken)
                         .ConfigureAwait(false);
                 if (early is { LocalOnly: true } && local.Any(static o => o is null)) throw new SceneSupersededException();
@@ -2587,8 +2688,7 @@ public sealed class LiveTranslationSession(
                 {
                     // Cała klatka jest znana (korekty, słownik, cache): bez miejsca w kolejce
                     // tłumaczeń, więc wolne zapytanie do dostawcy ze starszej klatki nie
-                    // wstrzymuje napisów, które mamy już lokalnie. Częściowo znanej klatki
-                    // nie publikujemy dwuetapowo — idzie zwykłą ścieżką poniżej.
+                    // wstrzymuje napisów, które mamy już lokalnie.
                     outcomes = local.Select(static o => o!).ToList();
                 }
                 else
@@ -2597,15 +2697,6 @@ public sealed class LiveTranslationSession(
                     // drugi raz (podwójny licznik użyć i zbędne zapytanie na gorącej ścieżce).
                     Task<IReadOnlyList<TranslationOutcome>>? translation;
                     var streamed = coverTask is not null && !usedScreenFallback && orchestrator.StreamsPartialResults ? new StreamedOutcomes(texts.Count) : null;
-                    while (!_translationWork.TryStart(
-                               () => orchestrator.TranslateTextsAsync(texts, local, streamed is null ? null : streamed.Report, cancellationToken),
-                               out translation))
-                    {
-                        // No FIFO of old frames. If both slots are occupied, watch the scene
-                        // while waiting; a superseded frame is discarded before sending text.
-                        await AwaitWithSceneChecksAsync(_translationWork.WaitForCapacityAsync(),
-                            clock, cancellationToken, generation).ConfigureAwait(false);
-                    }
                     IReadOnlyList<GlyphCover?>? earlyCovers = null;
                     var earlyCoversAwaited = false;
                     async Task<IReadOnlyList<GlyphCover?>?> EarlyCoversAsync()
@@ -2623,10 +2714,23 @@ public sealed class LiveTranslationSession(
                         }
                         return earlyCovers;
                     }
+                    while (!_translationWork.TryStart(
+                               () => orchestrator.TranslateTextsAsync(texts, local, streamed is null ? null : streamed.Report, cancellationToken),
+                               out translation))
+                    {
+                        // Free local results must not queue behind two unrelated provider calls.
+                        if (earlyKeys.Count == 0 && !usedScreenFallback && local.Any(static o => o?.IsTranslated == true)
+                            && await EarlyCoversAsync().ConfigureAwait(false) is { } ready)
+                            PublishKnownBlocks(keyed, local, ready, sampledStyles, inheritFrom, earlyKeys, frame, ocrRegion, scaleBack,
+                                generation, cancellationToken, proof: nativeFrame, proofFrameRect: capturedFrameRect);
+                        await AwaitWithSceneChecksAsync(_translationWork.WaitForCapacityAsync(),
+                            clock, cancellationToken, generation).ConfigureAwait(false);
+                    }
                     if (coverTask is not null && local.Any(static o => o is not null) && !translation!.IsCompleted)
                     {
                         if (await EarlyCoversAsync().ConfigureAwait(false) is { } knownCovers && !translation.IsCompleted)
-                            PublishKnownBlocks(keyed, local, knownCovers, sampledStyles, inheritFrom, earlyKeys, frame, ocrRegion, scaleBack, generation, cancellationToken);
+                            PublishKnownBlocks(keyed, local, knownCovers, sampledStyles, inheritFrom, earlyKeys, frame, ocrRegion, scaleBack,
+                                generation, cancellationToken, proof: nativeFrame, proofFrameRect: capturedFrameRect);
                     }
                     var interim = streamed is null
                         ? null
@@ -2643,6 +2747,13 @@ public sealed class LiveTranslationSession(
                         });
                     outcomes = await AwaitWithSceneChecksAsync(translation!,
                         clock, cancellationToken, generation, interim: interim).ConfigureAwait(false);
+                }
+                // A late provider reply must not overwrite a manual edit shown above.
+                if (correctionRevision != _correctionRevision || _corrections.Arrived.IsCompleted)
+                {
+                    var refreshed = await TranslateLocalWithSceneChecksAsync(texts, generation, clock, cancellationToken)
+                        .ConfigureAwait(false);
+                    outcomes = outcomes.Select((o, i) => refreshed[i] is { IsManual: true } manual ? manual : o).ToList();
                 }
             }
         }
@@ -2672,7 +2783,7 @@ public sealed class LiveTranslationSession(
         }
 
         if (cancellationToken.IsCancellationRequested) return;
-        if (!_sceneValidity.IsCurrent(generation))
+        if (orchestrator.PipelineVersion != _processingPipeline || !_sceneValidity.IsCurrent(generation) || _pendingTextGone)
         {
             // The provider may fill its cache, but no block/style/survivor from the
             // obsolete frame is allowed back onto the overlay.
@@ -2704,11 +2815,25 @@ public sealed class LiveTranslationSession(
         }
 
         using var confirmation = new MotionConfirmation(this);
+        using var still = new StillConfirmation(this, nativeFrame, frame, scaleBack, ocrRegion, capturedFrameRect);
+        var rejected = new List<string>();
+        var checkStale = !usedScreenFallback && !_frameCapturedInMotion && !_motionDuringProcessing
+            && (_refreshAfterBusyChanges || translateMs >= 150) && options.BuildGlyphCovers();
 
         for (var i = 0; i < keyed.Count; i++)
         {
             var outcome = outcomes[i];
             if (outcome.TranslatedText is not { } translated) continue;
+
+            if (checkStale && (outcome.Origin == TranslationOrigin.Provider || earlyKeys.Contains(keyed[i].Key))
+                && !still.Unchanged(keyed[i].Block.Box)
+                && confirmation.Confirm(covers?[i]) is not (true, null))
+            {
+                rejected.Add(keyed[i].Key);
+                _refreshAfterBusyChanges = true;
+                _pendingDirtyRegion = _pendingDirtyRegion?.Union(keyed[i].Block.Box) ?? keyed[i].Block.Box;
+                continue;
+            }
 
             GlyphCover? caughtUp = null;
             if (covers is not null && (_frameCapturedInMotion || _motionDuringProcessing) && !_displayed.ContainsKey(keyed[i].Key))
@@ -2822,6 +2947,7 @@ public sealed class LiveTranslationSession(
                 Cover: cover,
                 QualityIssues: outcome.QualityIssues)
             {
+                PreservesValue = keyed[i].Block.ValueStartX is not null,
                 CacheKey = outcome.CacheKey,
             };
             orchestrator.QualityWarnings.Record(outcome, _frameWarningGeneration);
@@ -2843,6 +2969,7 @@ public sealed class LiveTranslationSession(
                 freshKeys.Add(key);
             }
         }
+        if (rejected.Count > 0) RemoveLocalBlocks(rejected, cancellationToken);
         foreach (var (key, block) in next)
         {
             if (_displayed.TryGetValue(key, out var earlier) && earlier.Provisional
@@ -3048,19 +3175,20 @@ public sealed class LiveTranslationSession(
         OcrBitmap frame, RectPx ocrRegion, double scaleBack, long generation, CancellationToken cancellationToken,
         bool provisional = false, OcrBitmap? proof = null, RectPx proofFrameRect = default)
     {
-        if (cancellationToken.IsCancellationRequested || !_sceneValidity.IsCurrent(generation) || _pendingTextGone) return;
+        if (cancellationToken.IsCancellationRequested || orchestrator.PipelineVersion != _processingPipeline || !_sceneValidity.IsCurrent(generation) || _pendingTextGone) return;
         using var confirmation = new MotionConfirmation(this);
-        using var still = new StillConfirmation(this, proof, ocrRegion, proofFrameRect);
+        using var still = new StillConfirmation(this, proof, frame, scaleBack, ocrRegion, proofFrameRect);
         var added = 0;
         for (var i = 0; i < keyed.Count && i < local.Count && i < covers.Count; i++)
         {
             if (local[i]?.TranslatedText is not { } translated || covers[i] is not { } cover) continue;
             var key = keyed[i].Key;
-            if (_displayed.ContainsKey(key) || inheritFrom.ContainsKey(key)) continue;
+            if (inheritFrom.ContainsKey(key) || _displayed.ContainsKey(key)) continue;
             var box = keyed[i].Block.Box;
             var lineHeight = TextBlockMetrics.MedianLineHeight(keyed[i].Block);
             if (_displayed.Values.Any(other => Overlaps(other.WindowRelativeBox, box))) continue;
-            if (provisional && !(_frameCapturedInMotion || _motionDuringProcessing) && !still.Unchanged(box)
+            if ((provisional || _refreshAfterBusyChanges)
+                && !(_frameCapturedInMotion || _motionDuringProcessing) && !still.Unchanged(box)
                 && confirmation.Confirm(cover) is not (true, null)) continue;
             var caughtUp = false;
             if (_frameCapturedInMotion || _motionDuringProcessing)
@@ -3094,6 +3222,7 @@ public sealed class LiveTranslationSession(
                 QualityIssues: local[i]!.QualityIssues)
             {
                 Provisional = provisional,
+                PreservesValue = keyed[i].Block.ValueStartX is not null,
                 CacheKey = local[i]!.CacheKey,
             };
             if (!provisional) orchestrator.QualityWarnings.Record(local[i], _frameWarningGeneration);
@@ -3102,12 +3231,23 @@ public sealed class LiveTranslationSession(
             added++;
         }
         if (added == 0) return;
+        if (!_partialMeasured && (!options.SubtitleMode() || !provisional))
+        {
+            _partialMeasured = true;
+            orchestrator.Latency.Record(LatencyStage.FirstPartial, Stopwatch.GetElapsedTime(_captureStarted).TotalMilliseconds);
+        }
         var bounds = ScreenCapture.GetWindowBounds(gameWindowHandle);
         _lastEmittedBounds = bounds;
+        var subtitle = options.SubtitleMode() && !provisional
+            ? _subtitleContent.Replace(keyed.Where(k => published.Contains(k.Key) && _displayed.ContainsKey(k.Key))
+                .Select(k => KeyValuePair.Create(k.Key, _displayed[k.Key].TranslatedText)),
+                published.Where(k => _displayed.TryGetValue(k, out var shown) && shown.QualityIssues != TranslationQualityFlags.None))
+            : null;
         Emit(new LiveUpdate(provisional
                 ? $"Live: {added} pierwszych tłumaczeń z odpowiedzi modelu, reszta jeszcze spływa."
                 : $"Live: {added} znanych napisów od razu, reszta czeka na tłumaczenie.",
-            BuildDisplayList(bounds), WindowBounds: bounds), cancellationToken);
+            BuildDisplayList(bounds), SubtitleText: subtitle, WindowBounds: bounds)
+            { SubtitleQualityWarning = _subtitleContent.HasFlagged }, cancellationToken);
     }
 
     private async Task ApplyCorrectionsAsync(Stopwatch clock, CancellationToken cancellationToken)
@@ -3118,6 +3258,8 @@ public sealed class LiveTranslationSession(
             .Where(c => c.AppliesTo(orchestrator.ActiveContentId, orchestrator.SourceLanguage, orchestrator.TargetLanguage))
             .ToList();
         if (corrections.Count == 0) return;
+        _earlyCarry = null;
+        _correctionRevision++;
         var shown = LiveCorrections.Affected(_displayed, corrections);
         var hidden = LiveCorrections.Affected(_ghosts.Select(static g => KeyValuePair.Create(g.Key, g.Value.Block)), corrections);
         if (shown.Count == 0 && hidden.Count == 0) return;
@@ -3200,26 +3342,41 @@ public sealed class LiveTranslationSession(
         }
     }
 
-    private sealed class StillConfirmation(LiveTranslationSession session, OcrBitmap? proof, RectPx ocrRegion, RectPx frameRect) : IDisposable
+    private sealed class StillConfirmation(LiveTranslationSession session, OcrBitmap? proof, OcrBitmap ocrFrame,
+        double scaleBack, RectPx ocrRegion, RectPx frameRect) : IDisposable
     {
         private System.Drawing.Bitmap? _frame;
         private bool _tried;
 
         public bool Unchanged(RectPx box)
         {
-            if (proof is null || frameRect.IsEmpty) return false;
+            if (frameRect.IsEmpty) return false;
             var sourceBox = box.Inflate(3).Intersect(ocrRegion);
-            if (sourceBox.IsEmpty
-                || TextRegionFingerprint.FromBitmap(proof, sourceBox.Offset(-ocrRegion.X, -ocrRegion.Y)) is not { } reference) return false;
+            var sample = sourceBox.Offset(-ocrRegion.X, -ocrRegion.Y);
+            if (proof is null) sample = sample.Scale(1d / scaleBack).Intersect(new RectPx(0, 0, ocrFrame.Width, ocrFrame.Height));
+            if (sample.IsEmpty || TextRegionFingerprint.FromBitmap(proof ?? ocrFrame, sample) is not { } reference) return false;
             if (!_tried)
             {
                 _tried = true;
                 var (fresh, fallback) = session.CaptureGameFrame();
-                if (fresh is not null && !fallback && fresh.Width == frameRect.Width && fresh.Height == frameRect.Height) _frame = fresh;
-                else fresh?.Dispose();
+                if (fresh is null || fallback || fresh.Width != frameRect.Width || fresh.Height != frameRect.Height)
+                    fresh?.Dispose();
+                else if (proof is not null) _frame = fresh;
+                else
+                {
+                    // Large scaled OCR frames have no second native copy. Compare in
+                    // OCR space, paying for a single rescale only on a late result.
+                    using (fresh)
+                    {
+                        using var crop = ocrRegion == frameRect ? null : fresh.Clone(
+                            new System.Drawing.Rectangle(ocrRegion.X, ocrRegion.Y, ocrRegion.Width, ocrRegion.Height),
+                            System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                        _frame = ScreenCapture.Rescale(crop ?? fresh, 1d / scaleBack);
+                    }
+                }
             }
             return _frame is not null
-                && reference.Matches(ScreenCapture.ComputeTextFingerprint(_frame, sourceBox, ref session._presenceRowBuffer));
+                && reference.Matches(ScreenCapture.ComputeTextFingerprint(_frame, proof is null ? sample : sourceBox, ref session._presenceRowBuffer));
         }
 
         public void Dispose() => _frame?.Dispose();

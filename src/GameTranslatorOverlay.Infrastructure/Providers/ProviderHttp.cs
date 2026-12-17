@@ -86,7 +86,8 @@ internal static class ProviderHttp
         CancellationToken cancellationToken,
         Func<ProviderHttpFailure, bool>? isRetryable = null,
         bool allowRetry = true,
-        HttpCompletionOption completionOption = HttpCompletionOption.ResponseContentRead)
+        HttpCompletionOption completionOption = HttpCompletionOption.ResponseContentRead,
+        Action? beforeSend = null)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -97,6 +98,8 @@ internal static class ProviderHttp
                 timeoutCts.CancelAfter(options.RequestTimeout);
 
                 using var request = createRequest();
+                cancellationToken.ThrowIfCancellationRequested();
+                beforeSend?.Invoke();
                 response = await httpClient.SendAsync(request, completionOption, timeoutCts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

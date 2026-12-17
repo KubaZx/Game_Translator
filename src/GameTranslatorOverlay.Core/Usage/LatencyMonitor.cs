@@ -23,14 +23,21 @@ public enum LatencyStage
     /// <summary>
     /// Tryb live: od pierwszej klatki, w której zauważono zmianę obrazu, do pokazania
     /// przetłumaczonych napisów dla tej zmiany — z czekaniem na stabilizację i na zajęty
-    /// OCR/dostawcę. To opóźnienie, które faktycznie odczuwa gracz.
+    /// OCR/dostawcę. Nie obejmuje kolejki i renderowania WPF.
     /// </summary>
     ChangeToText,
 
     ProviderFirstLine,
+    OverlayQueue,
+    OverlayFrame,
+    OverlayClear,
+    FirstPartial,
 }
 
-public sealed record LatencySummary(int Count, double MedianMs, double P90Ms, double MaxMs, double LastMs);
+public sealed record LatencySummary(int Count, double MedianMs, double P90Ms, double MaxMs, double LastMs)
+{
+    public double P95Ms { get; init; }
+}
 
 /// <summary>
 /// Czasy ostatnich operacji w tej sesji aplikacji: mediana, 90. percentyl i maksimum dla
@@ -80,7 +87,7 @@ public sealed class LatencyMonitor
         }
 
         Array.Sort(values);
-        return new LatencySummary(values.Length, Percentile(values, 0.5), Percentile(values, 0.9), values[^1], last);
+        return new LatencySummary(values.Length, Percentile(values, 0.5), Percentile(values, 0.9), values[^1], last) { P95Ms = Percentile(values, 0.95) };
     }
 
     public void Reset()
@@ -110,13 +117,14 @@ public sealed class LatencyMonitor
     public string Describe(string providerName)
     {
         var parts = new List<string>();
-        // Na początku: to czas, który gracz widzi — pozostałe etapy go tylko rozkładają.
+        // Gotowość wyniku i czas renderowania są mierzone osobno.
         Add(parts, "Zmiana → napis", Summarize(LatencyStage.ChangeToText), withP90: true);
         Add(parts, "Nowy tekst", Summarize(LatencyStage.NewText), withP90: true);
         Add(parts, "Znany", Summarize(LatencyStage.KnownText), withP90: false);
         Add(parts, providerName, Summarize(LatencyStage.Provider), withP90: true);
         Add(parts, "Pierwsza linia", Summarize(LatencyStage.ProviderFirstLine), withP90: false);
         Add(parts, "OCR", Summarize(LatencyStage.Ocr), withP90: false);
+        Add(parts, "WPF", Summarize(LatencyStage.OverlayFrame), withP90: false);
         Add(parts, "Klatka", Summarize(LatencyStage.Capture), withP90: false);
         return string.Join(" • ", parts);
     }
@@ -131,7 +139,7 @@ public sealed class LatencyMonitor
         foreach (var (stage, label) in StageLabels(providerName))
         {
             if (Summarize(stage) is not { } s) continue;
-            lines.Add($"{label}: mediana {FormatMs(s.MedianMs)}, p90 {FormatMs(s.P90Ms)}, max {FormatMs(s.MaxMs)} ({s.Count} pomiarów)");
+            lines.Add($"{label}: mediana {FormatMs(s.MedianMs)}, p90 {FormatMs(s.P90Ms)}, p95 {FormatMs(s.P95Ms)}, max {FormatMs(s.MaxMs)} ({s.Count} pomiarów)");
         }
         return lines.Count == 1 ? string.Empty : string.Join(Environment.NewLine, lines);
     }
@@ -139,6 +147,10 @@ public sealed class LatencyMonitor
     private static IEnumerable<(LatencyStage Stage, string Label)> StageLabels(string providerName) =>
     [
         (LatencyStage.ChangeToText, "Zmiana → napis (tryb live)"),
+        (LatencyStage.FirstPartial, "Klatka → pierwsza część"),
+        (LatencyStage.OverlayQueue, "Przekazanie do WPF"),
+        (LatencyStage.OverlayFrame, "WPF → pierwsza klatka"),
+        (LatencyStage.OverlayClear, "Usunięcie napisów w WPF"),
         (LatencyStage.NewText, "Nowy tekst (klatka → napis)"),
         (LatencyStage.KnownText, "Znany tekst (klatka → napis)"),
         (LatencyStage.Provider, $"Odpowiedź {providerName}"),

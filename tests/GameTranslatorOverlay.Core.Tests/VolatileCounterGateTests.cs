@@ -7,6 +7,37 @@ public class VolatileCounterGateTests
     private const string Marker = "\u0001";
 
     [Theory]
+    [InlineData(1, "1 klucz")]
+    [InlineData(2, "2 klucze")]
+    [InlineData(5, "5 kluczy")]
+    [InlineData(12, "12 kluczy")]
+    [InlineData(22, "22 klucze")]
+    [InlineData(112, "112 kluczy")]
+    public void Licznik_dobiera_odmiane_zgodna_z_nowa_liczba(int value, string expected)
+    {
+        var gate = new VolatileCounterGate(new ManualClock());
+        for (var n = 30; n <= 36; n++)
+        {
+            Assert.Equal(CounterAction.Send, gate.Evaluate($"{n} keys", n).Action);
+            gate.RecordTranslated($"{n} keys", $"{n} kluczy");
+        }
+        Assert.Equal(expected, gate.Evaluate($"{value} keys", 37).Translation);
+    }
+
+    [Fact]
+    public void Pelne_zdanie_uzywa_tylko_potwierdzonego_wzoru_odmiany()
+    {
+        var gate = new VolatileCounterGate(new ManualClock());
+        for (var n = 3; n < 10; n++)
+        {
+            gate.Evaluate($"You have {n} maps", n);
+            gate.RecordTranslated($"You have {n} maps", $"Masz {n} " + (n < 5 ? "mapy" : "map"));
+        }
+        Assert.Equal("Masz 22 mapy", gate.Evaluate("You have 22 maps", 10).Translation);
+        Assert.Equal(CounterAction.Skip, gate.Evaluate("You have 1 maps", 11).Action);
+    }
+
+    [Theory]
     [InlineData("Time 01:24", "Time " + Marker + ":" + Marker)]
     [InlineData("You found 3 keys", "You found " + Marker + " keys")]
     [InlineData("12345", Marker)]

@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace GameTranslatorOverlay.CorpusTool.Translation;
+namespace GameTranslatorOverlay.Infrastructure.Corpus;
 
 public static partial class TextMarkers
 {

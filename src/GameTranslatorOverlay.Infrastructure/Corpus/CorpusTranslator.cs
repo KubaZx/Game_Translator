@@ -5,8 +5,9 @@ using GameTranslatorOverlay.Core.Corpus;
 using GameTranslatorOverlay.Core.Glossary;
 using GameTranslatorOverlay.Core.Text;
 using GameTranslatorOverlay.Core.Translation;
+using GameTranslatorOverlay.Core.Usage;
 
-namespace GameTranslatorOverlay.CorpusTool.Translation;
+namespace GameTranslatorOverlay.Infrastructure.Corpus;
 
 public enum CorpusSkip
 {
@@ -52,6 +53,7 @@ public sealed record CorpusTranslatorSettings
     public int MaxContextTerms { get; init; } = 40;
     public int MaxRecentTexts { get; init; } = 6;
     public int MaxRecentChars { get; init; } = 1500;
+    public bool AllowAccountGlossary { get; init; } = true;
 }
 
 public interface ICorpusCacheStore
@@ -115,7 +117,12 @@ public static class CorpusTranslationPlanning
     {
         var unique = CorpusTranslationPlanner.Unique(entries, settings.Kinds);
         var gender = traits.GenderAware ? settings.PlayerGender : PlayerGender.Unknown;
-        var keys = unique.Texts.Select(static t => t.Key).ToList();
+        var keys = unique.Texts.Select(static t => t.CacheKey).ToList();
+        var plainKeys = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var text in unique.Texts)
+        {
+            if (text.SpeakerVariant && plainKeys.TryAdd(text.Key, keys.Count)) keys.Add(text.Key);
+        }
         var existing = cache is null || keys.Count == 0
             ? new CachedTranslation?[keys.Count]
             : await cache.PeekAsync(keys, settings.SourceLanguage, settings.TargetLanguage, settings.ProfileId, cancellationToken)
@@ -130,6 +137,8 @@ public static class CorpusTranslationPlanning
         {
             var text = unique.Texts[i];
             var entry = existing[i];
+            if (text.SpeakerVariant && existing[plainKeys[text.Key]] is ({ IsManual: true } or { IsApproved: true }))
+                entry = existing[plainKeys[text.Key]];
             if (glossary.TryTranslateExact(text.Key, out _))
             {
                 skipped[CorpusSkip.Glossary]++;
@@ -158,7 +167,7 @@ public static class CorpusTranslationPlanning
                         skipped[CorpusSkip.Translated]++;
                         continue;
                     }
-                    replacing[text.Key] = entry;
+                    replacing[text.CacheKey] = entry;
                     if (placeholder) replacingMock++;
                     else replacingProfile++;
                 }
@@ -202,7 +211,7 @@ public static class CorpusTranslationPlanning
         }
 
         var planned = batches.SelectMany(static b => b.Texts).ToList();
-        var plannedKeys = planned.Select(static t => t.Key).ToHashSet(StringComparer.Ordinal);
+        var plannedKeys = planned.Select(static t => t.CacheKey).ToHashSet(StringComparer.Ordinal);
         return new CorpusPlan
         {
             Unique = unique,
@@ -226,7 +235,8 @@ public sealed class CorpusTranslator(
     ITranslationProvider provider,
     IGlossaryService glossary,
     ICorpusCacheStore cache,
-    CorpusTranslatorSettings settings)
+    CorpusTranslatorSettings settings,
+    UsageTracker? usage = null)
 {
     private const TranslationQualityFlags NotExampleIssues = TranslationQualityFlags.Untranslated | TranslationQualityFlags.Runaway;
 
@@ -371,8 +381,11 @@ public sealed class CorpusTranslator(
             await RetryFlaggedAsync(plan, batch, sent, reflowed, raw, results, issues, markersOk, missing, memory, stop.Token).ConfigureAwait(false);
         }
 
+        var rejected = new bool[count];
+        for (var i = 0; i < count; i++)
+            rejected[i] = TranslationQualityGate.RequiresOriginal(sent[i], results[i], issues[i]);
         memory.RememberResults(Enumerable.Range(0, count)
-            .Where(i => !missing[i] && !issues[i].HasFlag(TranslationQualityFlags.Empty))
+            .Where(i => !missing[i] && !rejected[i] && !issues[i].HasFlag(TranslationQualityFlags.Empty))
             .Select(i => (new RecentExchange(sent[i], raw[i].Trim()), (issues[i] & NotExampleIssues) == TranslationQualityFlags.None && markersOk[i])));
 
         var entries = new List<NewCacheEntry>(count);
@@ -397,16 +410,17 @@ public sealed class CorpusTranslator(
                 {
                     if (flag != TranslationQualityFlags.None && issues[i].HasFlag(flag)) _qualityFlags.AddOrUpdate(flag.ToString(), 1, static (_, n) => n + 1);
                 }
+                if (rejected[i]) continue;
             }
             var final = false;
-            if (plan.Replacing.TryGetValue(text.Key, out var replaced) && replaced.GameProfile.Equals(settings.ProfileId, StringComparison.Ordinal))
+            if (plan.Replacing.TryGetValue(text.CacheKey, out var replaced) && replaced.GameProfile.Equals(settings.ProfileId, StringComparison.Ordinal))
             {
                 var previous = TranslationCacheContext.Parse(replaced.Context);
                 final = previous.NeedsQualityRetry || (previous.QualityFinal && issues[i] != TranslationQualityFlags.None);
             }
             entries.Add(new NewCacheEntry(
                 text.SourceText,
-                text.Key,
+                text.CacheKey,
                 settings.SourceLanguage,
                 settings.TargetLanguage,
                 results[i],
@@ -473,7 +487,7 @@ public sealed class CorpusTranslator(
         var flagged = Enumerable.Range(0, sent.Count)
             .Where(i => !missing[i] && !issues[i].HasFlag(TranslationQualityFlags.Empty)
                         && (issues[i] != TranslationQualityFlags.None || !markersOk[i])
-                        && !AlreadyRetried(plan, batch.Texts[i].Key))
+                        && !AlreadyRetried(plan, batch.Texts[i].CacheKey))
             .ToList();
         if (flagged.Count == 0) return;
 
@@ -524,24 +538,35 @@ public sealed class CorpusTranslator(
         return context.NeedsQualityRetry || context.QualityFinal;
     }
 
-    private Task<IReadOnlyList<string>> SendAsync(
+    private async Task<IReadOnlyList<string>> SendAsync(
         IReadOnlyList<string> texts, IReadOnlyList<string?> notes, string scene, DialogMemory memory, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var reservation = usage?.TryReserveApiCharacters(texts.Sum(static t => t.Length));
+        if (usage is not null && reservation is null)
+            throw new TranslationException(TranslationFailureKind.QuotaExceeded, TranslationException.SessionLimitMessage);
         if (provider is not IContextualTranslationProvider contextual)
         {
-            return provider.TranslateBatchAsync(texts, settings.SourceLanguage, settings.TargetLanguage, cancellationToken);
+            var plain = await provider.TranslateBatchAsync(texts, settings.SourceLanguage, settings.TargetLanguage, cancellationToken)
+                .ConfigureAwait(false);
+            reservation?.Complete();
+            return plain;
         }
         var terms = glossary.FindTermsIn(texts, settings.MaxContextTerms);
         var context = new TranslationContext(string.IsNullOrWhiteSpace(settings.GameName) ? null : settings.GameName.Trim(), terms)
         {
             RecentTexts = memory.SourcesExcluding(texts),
             RecentExchanges = memory.Excluding(texts),
-            GlossaryTerms = PersistableTermsFor(terms),
+            GlossaryTerms = settings.AllowAccountGlossary ? PersistableTermsFor(terms) : [],
+            Budget = reservation,
             PlayerGender = settings.PlayerGender,
             Scene = scene,
             TextNotes = notes.Count == texts.Count ? notes : [],
         };
-        return contextual.TranslateWithContextAsync(texts, settings.SourceLanguage, settings.TargetLanguage, context, cancellationToken);
+        var result = await contextual.TranslateWithContextAsync(texts, settings.SourceLanguage, settings.TargetLanguage, context, cancellationToken)
+            .ConfigureAwait(false);
+        reservation?.Complete();
+        return result;
     }
 
     private IReadOnlyList<GlossaryTerm> PersistableTermsFor(IReadOnlyList<GlossaryTerm> found)

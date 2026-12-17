@@ -20,6 +20,9 @@ public enum TranslationQualityFlags
 
     /// <summary>Wynik jest wielokrotnie dłuższy od oryginału (model „rozgadał się” albo dopisał komentarz).</summary>
     Runaway = 8,
+
+    /// <summary>Zniknął lub zmienił się klawisz bądź znacznik miejsca na ikonę.</summary>
+    KeysChanged = 16,
 }
 
 /// <summary>
@@ -44,6 +47,8 @@ public static class TranslationQualityGate
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly Regex DigitRun = new(@"\d+", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex Button = new(@"\[(?:[A-Za-z0-9]|F\d{1,2}|L[123BTRS]|R[123BTS]|LMB|RMB|MMB|Tab|Alt|Esc|Shift|Ctrl|Space|Enter|Escape|Backspace|Delete|Home|PageUp|PageDown|Left|Right|Up|Down|Mouse[1-9])\]",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex Word = new(@"\p{L}+(?:['’]\p{L}+)?", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // Angielskie słowa funkcyjne: identyczny wynik z nimi to na pewno nieprzetłumaczone
@@ -63,8 +68,7 @@ public static class TranslationQualityGate
         if (string.IsNullOrWhiteSpace(translated)) return TranslationQualityFlags.Empty;
         sourceSent ??= string.Empty;
 
-        var flags = TranslationQualityFlags.None;
-        if (!NumbersPreserved(sourceSent, translated)) flags |= TranslationQualityFlags.NumbersChanged;
+        var flags = CheckProtectedTokens(sourceSent, translated);
         if (LooksUntranslated(sourceSent, translated)) flags |= TranslationQualityFlags.Untranslated;
         if (translated.Trim().Length > RunawayFactor * sourceSent.Trim().Length + RunawaySlack)
             flags |= TranslationQualityFlags.Runaway;
@@ -79,6 +83,7 @@ public static class TranslationQualityGate
 
         var parts = new List<string>(3);
         if (flags.HasFlag(TranslationQualityFlags.NumbersChanged)) parts.Add("liczby różnią się od oryginału");
+        if (flags.HasFlag(TranslationQualityFlags.KeysChanged)) parts.Add("zmienił się klawisz lub znacznik ikony");
         if (flags.HasFlag(TranslationQualityFlags.Untranslated)) parts.Add("tekst wygląda na nieprzetłumaczony");
         if (flags.HasFlag(TranslationQualityFlags.Runaway)) parts.Add("tłumaczenie jest podejrzanie długie");
         return "Możliwy błąd tłumaczenia: " + string.Join(", ", parts) + ".";
@@ -91,6 +96,7 @@ public static class TranslationQualityGate
 
         var parts = new List<string>(3);
         if (flags.HasFlag(TranslationQualityFlags.NumbersChanged)) parts.Add("zmienione liczby");
+        if (flags.HasFlag(TranslationQualityFlags.KeysChanged)) parts.Add("zmienione klawisze");
         if (flags.HasFlag(TranslationQualityFlags.Untranslated)) parts.Add("bez tłumaczenia");
         if (flags.HasFlag(TranslationQualityFlags.Runaway)) parts.Add("za długie");
         return string.Join(", ", parts);
@@ -103,7 +109,9 @@ public static class TranslationQualityGate
 
         var lines = new List<string>(3);
         if (flags.HasFlag(TranslationQualityFlags.NumbersChanged))
-            lines.Add("W tłumaczeniu brakuje liczby z oryginału (np. ceny, poziomu, godziny) — zgubionej albo zmienionej.");
+            lines.Add("Brakuje liczby z oryginału albo zmieniła się jej wartość, znak lub jednostka procentowa.");
+        if (flags.HasFlag(TranslationQualityFlags.KeysChanged))
+            lines.Add("Sprawdź oznaczenia klawiszy i ikon. W razie pomyłki zachowujemy oryginał.");
         if (flags.HasFlag(TranslationQualityFlags.Untranslated))
             lines.Add("Wynik jest taki sam jak angielski oryginał — dostawca niczego nie przetłumaczył.");
         if (flags.HasFlag(TranslationQualityFlags.Runaway))
@@ -120,26 +128,74 @@ public static class TranslationQualityGate
     public static int Severity(TranslationQualityFlags flags) =>
         flags.HasFlag(TranslationQualityFlags.Empty) ? int.MaxValue : System.Numerics.BitOperations.PopCount((uint)flags);
 
+    internal static TranslationQualityFlags CheckProtectedTokens(string source, string translated)
+    {
+        var flags = TranslationQualityFlags.None;
+        if ((source.Contains('[') || translated.Contains('['))
+            && !Button.Matches(source).Select(static m => m.Value)
+                .SequenceEqual(Button.Matches(translated).Select(static m => m.Value), StringComparer.Ordinal))
+            flags |= TranslationQualityFlags.KeysChanged;
+        if (NumberToken.IsMatch(source) && !NumbersPreserved(source, translated))
+            flags |= TranslationQualityFlags.NumbersChanged;
+        return flags;
+    }
+
+    // Pojedyncza godzina może legalnie zmienić format, np. 10:30 PM → 22:30.
+    // Klawisz, znak, procent i brakujące powtórzenie są jednak istotne dla gry.
+    public static bool RequiresOriginal(string source, string translated, TranslationQualityFlags flags)
+    {
+        if (flags.HasFlag(TranslationQualityFlags.KeysChanged)) return true;
+        if (!flags.HasFlag(TranslationQualityFlags.NumbersChanged)) return false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match match in NumberToken.Matches(source))
+        {
+            if (Affixes(source, match) != default || !seen.Add(match.Value)) return true;
+        }
+        return NumberToken.Matches(translated).Any(m => Affixes(translated, m) != default);
+    }
+
+    private static (char Sign, bool Percent) Affixes(string text, Match match)
+    {
+        var left = text.AsSpan(0, match.Index).TrimEnd();
+        var right = text.AsSpan(match.Index + match.Length).TrimStart();
+        var sign = '\0';
+        if (!left.IsEmpty && left[^1] is '+' or '-' or '−' or '–')
+        {
+            var before = left[..^1].TrimEnd();
+            // Kreska między wartościami oznacza zakres, także przy „5% – 10%”.
+            // W szeregu modyfikatorów „+20% -10%” drugi znak należy do liczby.
+            var attached = left[^1] == '-' && left.Length == match.Index
+                && left.Length >= 2 && char.IsWhiteSpace(left[^2]);
+            if (left[^1] is '+' or '−' || attached || before.IsEmpty || !(char.IsDigit(before[^1]) || before[^1] == '%'))
+                sign = left[^1] == '+' ? '+' : '-';
+        }
+        return (sign, !right.IsEmpty && right[0] == '%');
+    }
+
     private static bool NumbersPreserved(string source, string translated)
     {
-        var sourceNumbers = NumberToken.Matches(source);
-        if (sourceNumbers.Count == 0) return true;
-
-        var available = new HashSet<string>(StringComparer.Ordinal);
-        var runs = new HashSet<string>(StringComparer.Ordinal);
-        foreach (Match match in NumberToken.Matches(translated))
+        // Każde wystąpienie po prawej można zużyć najwyżej raz. Uwzględniamy oba
+        // odczyty zapisu „1,000”, ale to nadal jedna liczba, a nie dwie.
+        var available = new List<(string[] Values, (char, bool) Affixes)>();
+        foreach (Match m in NumberToken.Matches(translated))
+            available.Add((Interpretations(m.Value).ToArray(), Affixes(translated, m)));
+        foreach (Match m in NumberToken.Matches(source))
         {
-            available.UnionWith(Interpretations(match.Value));
-        }
-        foreach (Match match in DigitRun.Matches(translated)) runs.Add(match.Value);
-
-        foreach (Match match in sourceNumbers)
-        {
-            if (Interpretations(match.Value).Any(available.Contains)) continue;
-            // Zapis zmieniony tylko separatorami („10:30” → „10.30”, „5,000” rozbite
-            // w szyku zdania) — wszystkie ciągi cyfr nadal są w tłumaczeniu.
-            if (DigitRun.Matches(match.Value).All(run => runs.Contains(run.Value))) continue;
-            return false;
+            var affixes = Affixes(source, m);
+            var found = -1;
+            foreach (var value in Interpretations(m.Value))
+            {
+                found = available.FindIndex(item => item.Affixes == affixes && item.Values.Contains(value));
+                if (found >= 0) break;
+            }
+            if (found < 0)
+            {
+                // Równoważna zmiana separatorów, np. „10:30” → „10.30”.
+                // Nie wolno tu powtórnie zużyć dopasowanego już ciągu cyfr.
+                return DigitRun.Matches(source).Select(m => (m.Value, Affixes(source, m)))
+                    .SequenceEqual(DigitRun.Matches(translated).Select(m => (m.Value, Affixes(translated, m))));
+            }
+            available.RemoveAt(found);
         }
         return true;
     }
@@ -204,6 +260,7 @@ public static class TranslationQualityGate
         var names = new List<string>(4);
         if (flags.HasFlag(TranslationQualityFlags.Empty)) names.Add("empty");
         if (flags.HasFlag(TranslationQualityFlags.NumbersChanged)) names.Add("numbers");
+        if (flags.HasFlag(TranslationQualityFlags.KeysChanged)) names.Add("keys");
         if (flags.HasFlag(TranslationQualityFlags.Untranslated)) names.Add("untranslated");
         if (flags.HasFlag(TranslationQualityFlags.Runaway)) names.Add("runaway");
         return string.Join(',', names);
@@ -218,6 +275,7 @@ public static class TranslationQualityGate
             {
                 "empty" => TranslationQualityFlags.Empty,
                 "numbers" => TranslationQualityFlags.NumbersChanged,
+                "keys" => TranslationQualityFlags.KeysChanged,
                 "untranslated" => TranslationQualityFlags.Untranslated,
                 "runaway" => TranslationQualityFlags.Runaway,
                 // Nieznana nazwa (nowsza wersja aplikacji) — sam znacznik „qa=” i tak

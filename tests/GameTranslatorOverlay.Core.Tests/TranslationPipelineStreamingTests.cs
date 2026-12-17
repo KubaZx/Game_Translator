@@ -93,6 +93,36 @@ public class TranslationPipelineStreamingTests
     };
 
     [Fact]
+    public async Task Wspoldzielona_odpowiedz_przenosi_ostrzezenie_do_drugiego_wywolania()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new StreamingProvider((_, _) => "Obrażenia -20%") { Gate = gate.Task };
+        var (pipeline, _, _) = Create(provider);
+        var first = pipeline.TranslateAsync(["Damage +20%"], "en", "pl", null, static (_, _) => { });
+        var second = pipeline.TranslateAsync(["Damage +20%"], "en", "pl");
+        gate.SetResult();
+        foreach (var rows in await Task.WhenAll(first, second))
+        {
+            var row = Assert.Single(rows);
+            Assert.Equal(TranslationQualityFlags.NumbersChanged, row.QualityIssues);
+            Assert.Equal("Damage +20%", row.TranslatedText);
+        }
+        Assert.Equal(2, provider.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Wczesny_wynik_bez_klawisza_nie_pojawia_sie_przed_poprawna_powtorka()
+    {
+        var provider = new StreamingProvider((_, n) => n == 1 ? "Naciśnij" : "Naciśnij [X]");
+        var (pipeline, _, _) = Create(provider);
+        var partials = new Partials();
+        var row = Assert.Single(await pipeline.TranslateAsync(["Press [X]"], "en", "pl", null, partials.Add));
+        Assert.Empty(partials.Items);
+        Assert.Equal("Naciśnij [X]", row.TranslatedText);
+        Assert.Equal(TranslationQualityFlags.None, row.QualityIssues);
+    }
+
+    [Fact]
     public async Task Wczesne_wyniki_przechodza_przez_bramke_jakosci_i_nie_trafiaja_do_cache_przed_koncem()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

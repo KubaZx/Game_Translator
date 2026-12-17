@@ -126,6 +126,9 @@ public sealed class AppSettings
     public bool ParagraphCacheKeys { get; set; }
 
     public bool LiveGraphicsCapture { get; set; } = true;
+    public bool LiveWindowOnly { get; set; }
+    public bool PinProfile { get; set; }
+    public Dictionary<string, List<Core.Profiles.GameZone>> GameZones { get; set; } = [];
 
     public bool StreamLlmResponses { get; set; } = true;
 
@@ -142,7 +145,7 @@ public sealed class AppSettings
         nameof(ResultAutoHideSeconds), nameof(SubtitleSeconds), nameof(ShowOverlayNotices), nameof(ShowQualityMarks),
         nameof(TranslateHotkey), nameof(ToggleOverlayHotkey), nameof(LiveToggleHotkey),
         nameof(LastGameProcess), nameof(LastGameTitle), nameof(DisclaimerAcknowledged), nameof(StreamLlmResponses),
-        nameof(SettingsVersion),
+        nameof(SettingsVersion), nameof(PinProfile), nameof(GameZones),
     ];
 
     /// <summary>

@@ -88,6 +88,8 @@ public sealed record TranslationOutcome(
 {
     public bool IsTranslated => TranslatedText is not null;
 
+    public bool IsManual { get; init; }
+
     public TranslationQualityFlags QualityIssues { get; init; }
 
     /// <summary>
@@ -128,7 +130,7 @@ public sealed class TranslationPipeline(
     TimeProvider? timeProvider = null)
 {
     private const string CacheOnlyMessage = "Tryb Cache-only — tego tekstu nie ma jeszcze w lokalnej bazie tłumaczeń.";
-    private const string SessionLimitMessage = "Osiągnięto limit znaków dla tej sesji. Zwiększ go w polu „Limit znaków na sesję” (sekcja Tłumaczenie) albo uruchom aplikację ponownie.";
+    private const string SessionLimitMessage = TranslationException.SessionLimitMessage;
     private const string NoLettersMessage = "Tekst bez liter nie jest wysyłany do dostawcy.";
     private const string CounterSkippedMessage = "Zmieniający się licznik został pominięty.";
 
@@ -137,7 +139,7 @@ public sealed class TranslationPipeline(
     private readonly FailedTextMemory _failedTexts = new(timeProvider);
     private readonly VolatileCounterGate _counters = new(timeProvider);
     private long _counterBatches;
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _inFlight = new();
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<TranslationOutcome>> _inFlight = new();
 
     // Ostatnie teksty wysłane do dostawcy tego pipeline'u razem z jego tłumaczeniami (od
     // najstarszego). Pipeline jest budowany od nowa przy zmianie dostawcy, więc kontekst
@@ -184,6 +186,22 @@ public sealed class TranslationPipeline(
     // więc obietnice trybu prywatnego zostają). Rozmiar ograniczony — to awaryjna łatka.
     private const int MaxDegradedResults = 2000;
     private readonly ConcurrentDictionary<string, string> _degradedResults = new(StringComparer.Ordinal);
+    // Odrzucony przekład nie trafia do bazy ani do kontekstu kolejnej kwestii.
+    // W ramach tej sesji nie pytamy bez końca o ten sam błędny wynik.
+    private readonly ConcurrentDictionary<string, TranslationQualityFlags> _rejected = new(StringComparer.Ordinal);
+
+    // Krótkie etykiety, w których nazwa gry i kontekst decydują o znaczeniu.
+    // Dla pozostałych napisów zachowujemy współdzielenie wyników między grami.
+    private static readonly HashSet<string> AmbiguousLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "charge", "charges", "block", "guard", "fire", "cast", "draw", "drop", "roll", "run", "leave",
+        "party", "rest", "strike", "counter", "light", "heavy", "power", "skill", "class", "race", "bank",
+        "right", "left", "current", "turn", "spring", "fall", "dash", "focus", "lock", "hold", "resist",
+    };
+
+    private bool NeedsProfile(string normalized) =>
+        options.GameProfile.Length > 0 && normalized.Length <= 24
+        && AmbiguousLabels.Contains(normalized.TrimEnd('.', '!', '?', ':'));
     private int _cacheDegraded;
 
     /// <summary>
@@ -201,6 +219,7 @@ public sealed class TranslationPipeline(
     {
         _circuit.Resume();
         _failedTexts.Clear();
+        _rejected.Clear();
     }
 
     /// <summary>
@@ -610,6 +629,7 @@ public sealed class TranslationPipeline(
             foreach (var unit in plan.Translatable)
             {
                 if (unitSlots.TryAdd(unit.Key, unitInputs.Count)) unitInputs.Add((unit.Key, unit.Key));
+                if (unit.SpeakerCacheKey is { } variant && wholeSlots.TryAdd(variant, wholeTexts.Count)) wholeTexts.Add(variant);
             }
         }
         if (wholeTexts.Count == 0) return probes;
@@ -638,7 +658,16 @@ public sealed class TranslationPipeline(
             for (var k = 0; k < units.Length; k++)
             {
                 var unit = plan.Units[k];
-                if (!unit.Literal) units[k] = unitOutcomes[unitSlots[unit.Key]];
+                if (unit.Literal) continue;
+                var general = unitOutcomes[unitSlots[unit.Key]];
+                units[k] = general;
+                // A missing speaker variant must fall back to the ordinary unit.
+                // Only the literal name and English body are ever shown or translated.
+                if (unit.SpeakerCacheKey is not { } variant || general is { IsManual: true } or { Origin: TranslationOrigin.Glossary }) continue;
+                var speakerLookup = wholeLookups[wholeSlots[variant]];
+                if (speakerLookup.Translation is not { } translation || translation.GameProfile != options.GameProfile) continue;
+                units[k] = TryTranslateLocally(unit.Key, unit.Key, sourceLanguage, targetLanguage,
+                    speakerLookup, staleFallbacks: null, countUsage: false) ?? general;
             }
             probes[i] = new BlockProbe(normalized, plan, preferred, fallback, units)
             {
@@ -1081,6 +1110,25 @@ public sealed class TranslationPipeline(
             cached = null;
         }
 
+        if (cached is { IsManual: false, IsApproved: false, GameProfile.Length: 0 } && NeedsProfile(normalized))
+            cached = null;
+
+        // Sprawdź również dane zaimportowane i wpisy zapisane przed dodaniem kontroli.
+        // Błędne wartości nie mogą wrócić nawet przy odmowie dostawcy lub w Cache-only.
+        var rejected = TranslationQualityFlags.None;
+        if (cached is { IsManual: false }
+            && (normalized.AsSpan().IndexOfAny("0123456789[") >= 0 || cached.TranslatedText.Contains('[')))
+        {
+            var protectedIssues = TranslationQualityGate.CheckProtectedTokens(normalized, cached.TranslatedText);
+            if (TranslationQualityGate.RequiresOriginal(normalized, cached.TranslatedText, protectedIssues))
+            {
+                if (options.CacheOnlyMode) rejected = protectedIssues;
+                else if (staleFallbacks is not null)
+                    staleFallbacks[normalized] = new StaleEntry(null, cached.GameProfile, default);
+                cached = null;
+            }
+        }
+
         // Automatyczne tłumaczenie tekstu wieloliniowego sprzed sklejania wierszy było
         // tłumaczone kawałkami (gramatyka rozbita na granicach wierszy) — tłumaczymy je
         // ponownie raz, w nowym formacie; stary wynik zostaje jako zapasowy. W Cache-only
@@ -1118,7 +1166,7 @@ public sealed class TranslationPipeline(
         if (cached is { IsManual: true })
         {
             if (!probeOnly) usage.RecordCacheHit();
-            return new TranslationOutcome(source, normalized, cached.TranslatedText, TranslationOrigin.Cache);
+            return new TranslationOutcome(source, normalized, cached.TranslatedText, TranslationOrigin.Cache) { IsManual = true };
         }
         if (glossary.TryTranslateExact(normalized, out var translation))
         {
@@ -1138,11 +1186,14 @@ public sealed class TranslationPipeline(
             if (!probeOnly) usage.RecordCacheHit();
             return new TranslationOutcome(source, normalized, degradedHit, TranslationOrigin.Cache);
         }
+        if (rejected != TranslationQualityFlags.None
+            || (!_rejected.IsEmpty && _rejected.TryGetValue(DegradedKey(normalized, sourceLanguage, targetLanguage), out rejected)))
+            return new TranslationOutcome(source, normalized, normalized, TranslationOrigin.Cache) { QualityIssues = rejected };
         return null;
     }
 
-    private static string DegradedKey(string normalized, string sourceLanguage, string targetLanguage) =>
-        $"{sourceLanguage}|{targetLanguage}|{normalized}";
+    private string DegradedKey(string normalized, string sourceLanguage, string targetLanguage) =>
+        $"{sourceLanguage}|{targetLanguage}|{options.GameProfile}|{normalized}";
 
     private void RememberDegraded(string normalized, string sourceLanguage, string targetLanguage, string translated)
     {
@@ -1162,13 +1213,13 @@ public sealed class TranslationPipeline(
         CancellationToken cancellationToken)
     {
         var batch = Interlocked.Increment(ref _counterBatches);
-        var mine = new List<(string Source, string Normalized, string Key, TaskCompletionSource<string> Tcs)>();
-        var awaited = new List<(string Source, string Normalized, Task<string> Task)>();
+        var mine = new List<(string Source, string Normalized, string Key, TaskCompletionSource<TranslationOutcome> Tcs)>();
+        var awaited = new List<(string Source, string Normalized, Task<TranslationOutcome> Task)>();
 
         foreach (var (source, normalized) in pending)
         {
             var key = $"{TextHasher.Sha256Hex(normalized)}|{sourceLanguage}|{targetLanguage}|{options.GameProfile}";
-            var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tcs = new TaskCompletionSource<TranslationOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
             var registered = _inFlight.GetOrAdd(key, tcs);
 
             if (ReferenceEquals(registered, tcs))
@@ -1185,7 +1236,7 @@ public sealed class TranslationPipeline(
         {
             foreach (var chunk in mine.Chunk(Math.Max(1, options.MaxBatchSize)))
             {
-                var toSend = new List<(string Source, string Normalized, string Key, TaskCompletionSource<string> Tcs)>();
+                var toSend = new List<(string Source, string Normalized, string Key, TaskCompletionSource<TranslationOutcome> Tcs)>();
                 foreach (var item in chunk)
                 {
                     // A previous owner may have filled the cache after our first miss
@@ -1196,14 +1247,14 @@ public sealed class TranslationPipeline(
                     if (local is not null)
                     {
                         outcomes[item.Normalized] = local;
-                        item.Tcs.TrySetResult(local.TranslatedText!);
+                        item.Tcs.TrySetResult(local);
                     }
                     else
                     {
                         toSend.Add(item);
                     }
                 }
-                var cleared = ScreenBeforeSend(toSend, outcomes, batch);
+                var cleared = ScreenBeforeSend(toSend, outcomes, batch, targetLanguage);
                 if (cleared.Length > 0)
                     await TranslateChunkAsync(cleared, sourceLanguage, targetLanguage, outcomes, staleFallbacks,
                             onPartial, cancellationToken)
@@ -1223,8 +1274,8 @@ public sealed class TranslationPipeline(
         {
             try
             {
-                var translated = await task.WaitAsync(cancellationToken).ConfigureAwait(false);
-                outcomes[normalized] = new TranslationOutcome(source, normalized, translated, TranslationOrigin.Provider);
+                var result = await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                outcomes[normalized] = WithSource(result, source);
             }
             catch (TranslationException ex)
             {
@@ -1242,11 +1293,11 @@ public sealed class TranslationPipeline(
         }
     }
 
-    private (string Source, string Normalized, string Key, TaskCompletionSource<string> Tcs)[] ScreenBeforeSend(
-        List<(string Source, string Normalized, string Key, TaskCompletionSource<string> Tcs)> items,
-        Dictionary<string, TranslationOutcome> outcomes, long batch)
+    private (string Source, string Normalized, string Key, TaskCompletionSource<TranslationOutcome> Tcs)[] ScreenBeforeSend(
+        List<(string Source, string Normalized, string Key, TaskCompletionSource<TranslationOutcome> Tcs)> items,
+        Dictionary<string, TranslationOutcome> outcomes, long batch, string targetLanguage)
     {
-        var passed = new List<(string Source, string Normalized, string Key, TaskCompletionSource<string> Tcs)>(items.Count);
+        var passed = new List<(string Source, string Normalized, string Key, TaskCompletionSource<TranslationOutcome> Tcs)>(items.Count);
         var paused = _circuit.Status.IsPaused;
         foreach (var item in items)
         {
@@ -1286,14 +1337,15 @@ public sealed class TranslationPipeline(
                 continue;
             }
 
-            var decision = _counters.Evaluate(normalized, batch, commit: !paused);
+            var decision = _counters.Evaluate(normalized, batch, commit: !paused,
+                polish: targetLanguage.Equals("pl", StringComparison.OrdinalIgnoreCase));
             if (decision.Action == CounterAction.Substitute)
             {
-                tcs.TrySetResult(decision.Translation!);
                 outcomes[normalized] = new TranslationOutcome(source, normalized, decision.Translation, TranslationOrigin.Cache)
                 {
                     Notices = OutcomeNotice.CounterSkipped,
                 };
+                tcs.TrySetResult(outcomes[normalized]);
                 continue;
             }
             if (decision.Action == CounterAction.Skip)
@@ -1415,7 +1467,7 @@ public sealed class TranslationPipeline(
         TranslationQualityFlags.Untranslated | TranslationQualityFlags.Runaway;
 
     private async Task TranslateChunkAsync(
-        (string Source, string Normalized, string Key, TaskCompletionSource<string> Tcs)[] chunk,
+        (string Source, string Normalized, string Key, TaskCompletionSource<TranslationOutcome> Tcs)[] chunk,
         string sourceLanguage,
         string targetLanguage,
         Dictionary<string, TranslationOutcome> outcomes,
@@ -1434,8 +1486,7 @@ public sealed class TranslationPipeline(
         var textsToSend = reflowed.Select(static r => r.Text).ToList();
         // Only owned, non-deduplicated texts reserve budget. Waiters reuse the owner's
         // admission and outcome; a different pipeline shares the same UsageTracker gate.
-        using var reservation = usage.TryReserveApiCharacters(textsToSend.Sum(static t => t.Length));
-        if (reservation is null)
+        void DenyBudget()
         {
             var denied = new TranslationException(TranslationFailureKind.QuotaExceeded, SessionLimitMessage);
             foreach (var (source, normalized, _, tcs) in chunk)
@@ -1447,7 +1498,12 @@ public sealed class TranslationPipeline(
                     Issue = OutcomeIssue.SessionLimit,
                 };
             }
-            // A local admission denial is not a failed request to the provider.
+            _circuit.Abandon();
+        }
+        using var reservation = usage.TryReserveApiCharacters(textsToSend.Sum(static t => t.Length));
+        if (reservation is null)
+        {
+            DenyBudget();
             return;
         }
 
@@ -1485,9 +1541,14 @@ public sealed class TranslationPipeline(
         };
         try
         {
-            translations = await SendToProviderAsync(textsToSend, context, sourceLanguage, targetLanguage, cancellationToken,
+            translations = await SendToProviderAsync(textsToSend, context with { Budget = reservation }, sourceLanguage, targetLanguage, cancellationToken,
                     onTranslation)
                 .ConfigureAwait(false);
+        }
+        catch (TranslationException ex) when (ex.IsSessionLimit)
+        {
+            DenyBudget();
+            return;
         }
         catch (TranslationException ex)
         {
@@ -1563,8 +1624,11 @@ public sealed class TranslationPipeline(
                 cancellationToken)
             .ConfigureAwait(false);
 
+        var rejected = new bool[chunk.Length];
+        for (var i = 0; i < chunk.Length; i++)
+            rejected[i] = TranslationQualityGate.RequiresOriginal(textsToSend[i], results[i], issues[i]);
         _dialog.RememberResults(Enumerable.Range(0, chunk.Length)
-            .Where(i => !issues[i].HasFlag(TranslationQualityFlags.Empty))
+            .Where(i => !rejected[i] && !issues[i].HasFlag(TranslationQualityFlags.Empty))
             .Select(i => (new RecentExchange(textsToSend[i], raw[i].Trim()),
                 (issues[i] & NotExampleIssues) == TranslationQualityFlags.None)));
 
@@ -1574,13 +1638,9 @@ public sealed class TranslationPipeline(
             var translated = results[i];
             var quality = issues[i];
             var stale = staleEntries[i];
-            // Automatyczne wyniki z API lądują w cache GLOBALNYM — ten sam tekst w innej grze
-            // (albo bez profilu) nie może być drugi raz bilingowany. Klucz profilu jest
-            // zarezerwowany dla ręcznych korekt i wpisów dostarczanych z profilem.
-            // Wyjątek: nowy wynik zastępujący nieaktualny automatyczny wpis profilu musi
-            // nadpisać właśnie jego — wpis profilu wygrywa przy odczycie, więc zapis do
-            // globalnego zostawiłby go i tekst byłby tłumaczony przy każdym wystąpieniu.
-            var profile = stale is { GameProfile.Length: > 0 } ? stale.GameProfile : string.Empty;
+            // Wpis profilu ma pierwszeństwo, więc jego zamiennik musi trafić do tego samego profilu.
+            var profile = stale is { GameProfile.Length: > 0 } ? stale.GameProfile
+                : NeedsProfile(normalized) ? options.GameProfile : string.Empty;
 
             if (quality.HasFlag(TranslationQualityFlags.Empty))
             {
@@ -1607,13 +1667,25 @@ public sealed class TranslationPipeline(
 
             if (quality != TranslationQualityFlags.None) usage.RecordQualityIssue(quality);
             _failedTexts.RecordSuccess(normalized);
+            if (rejected[i])
+            {
+                if (_rejected.Count >= MaxDegradedResults) _rejected.Clear();
+                _rejected[DegradedKey(normalized, sourceLanguage, targetLanguage)] = quality;
+                outcomes[normalized] = new TranslationOutcome(source, normalized, normalized, TranslationOrigin.Provider)
+                {
+                    QualityIssues = quality,
+                    Notices = limitNotice,
+                };
+                tcs.TrySetResult(outcomes[normalized]);
+                continue;
+            }
             if (quality == TranslationQualityFlags.None) _counters.RecordTranslated(normalized, translated);
-            tcs.TrySetResult(translated);
             outcomes[normalized] = new TranslationOutcome(source, normalized, translated, TranslationOrigin.Provider)
             {
                 QualityIssues = quality,
                 Notices = limitNotice,
             };
+            tcs.TrySetResult(outcomes[normalized]);
 
             // Wynik z problemem jakości jest oznaczany, żeby następnym razem przetłumaczyć go
             // ponownie — ale tylko raz: gdy zastępujemy już oznaczony wpis, a problem nadal
@@ -1637,7 +1709,7 @@ public sealed class TranslationPipeline(
 
     private void RecordProviderFailure(
         TranslationFailureKind kind, string message,
-        (string Source, string Normalized, string Key, TaskCompletionSource<string> Tcs)[] chunk)
+        (string Source, string Normalized, string Key, TaskCompletionSource<TranslationOutcome> Tcs)[] chunk)
     {
         _circuit.RecordFailure(kind, message);
         if (ProviderCircuit.IsPermanent(kind) || ProviderCircuit.IsTemporary(kind)) return;
@@ -1729,8 +1801,12 @@ public sealed class TranslationPipeline(
         IReadOnlyList<string> retried;
         try
         {
-            retried = await SendToProviderAsync(retryTexts, context, sourceLanguage, targetLanguage, cancellationToken)
+            retried = await SendToProviderAsync(retryTexts, context with { Budget = reservation }, sourceLanguage, targetLanguage, cancellationToken)
                 .ConfigureAwait(false);
+        }
+        catch (TranslationException ex) when (ex.IsSessionLimit)
+        {
+            return;
         }
         catch (TranslationException ex)
         {

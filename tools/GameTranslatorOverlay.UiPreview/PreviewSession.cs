@@ -16,6 +16,8 @@ using GameTranslatorOverlay.App.Ocr;
 using GameTranslatorOverlay.App.Services;
 using GameTranslatorOverlay.App.Ui;
 using GameTranslatorOverlay.Core.Glossary;
+using GameTranslatorOverlay.Core.Ocr;
+using GameTranslatorOverlay.Core.Profiles;
 using GameTranslatorOverlay.Core.Translation;
 using GameTranslatorOverlay.Core.Usage;
 using GameTranslatorOverlay.Infrastructure.Caching;
@@ -112,6 +114,8 @@ internal static class PreviewSession
             await RenderHotkeyEditorAsync(window, settings, paths, report);
             await RenderGlossaryEditorAsync(userGlossary, orchestrator, report);
             await RenderResultPanelAsync(settings, report);
+            await RenderGameToolsAsync(paths, cache, report);
+            await CheckPinnedPrivacyAsync(window, settings, report);
             await RenderQualityWarningVariantsAsync(window, report);
             RenderOverlayMarks(report);
         }
@@ -203,6 +207,8 @@ internal static class PreviewSession
             cacheOnly.IsChecked = true;
             await Waits.IdleAsync();
             var on = settings.CacheOnlyMode;
+            if (Find<Button>(window, "BtnProviderTest")?.IsEnabled != false)
+                throw new InvalidOperationException("Aktywny test dostawcy w Cache-only.");
             cacheOnly.IsChecked = false;
             await Waits.IdleAsync();
             var off = settings.CacheOnlyMode;
@@ -775,6 +781,91 @@ internal static class PreviewSession
         report.Save(Renderer.Window(editor, 1.5), "slownik-150.png");
         editor.Close();
         await Waits.IdleAsync();
+    }
+
+    private static async Task CheckPinnedPrivacyAsync(MainWindow window, AppSettings settings, PreviewReport report)
+    {
+        var toggle = Find<ToggleButton>(window, "ChkPrivate")!;
+        var panel = (ResultPanelWindow)Field(window, "_panel")!;
+        var previous = toggle.IsChecked;
+        toggle.IsChecked = true;
+        await Waits.IdleAsync();
+        if (!settings.PrivateMode) throw new InvalidOperationException("Nie włączono trybu prywatnego.");
+        panel.ShowResults(PreviewData.PanelResult(), settings, static (_, _) => Task.CompletedTask, static _ => Task.CompletedTask);
+        Find<ToggleButton>(panel, "PinToggle")!.IsChecked = true;
+        var items = (System.Collections.ICollection)Field(panel, "_items")!;
+        if (!panel.IsVisible || items.Count == 0) throw new InvalidOperationException("Brak wyników w panelu.");
+        toggle.IsChecked = false;
+        await Waits.IdleAsync();
+        if (settings.PrivateMode || panel.IsVisible || items.Count > 0
+            || Field(panel, "_saveCorrection") is not null || Field(panel, "_addTerm") is not null)
+            throw new InvalidOperationException("Prywatne wyniki dostępne po zmianie trybu.");
+        report.Line("Przypięty panel po wyjściu z trybu prywatnego ukryty, bez wyników i możliwości zapisu.");
+        toggle.IsChecked = previous;
+        await Waits.IdleAsync();
+    }
+
+    private static async Task RenderGameToolsAsync(AppPaths paths, SqliteTranslationCache cache, PreviewReport report)
+    {
+        async Task PreviewAsync(Window dialog, string name, Action verify)
+        {
+            dialog.WindowStartupLocation = WindowStartupLocation.Manual;
+            dialog.ShowActivated = dialog.ShowInTaskbar = false;
+            dialog.Left = Offscreen.Left;
+            dialog.Top = Offscreen.Top;
+            dialog.Show();
+            try
+            {
+                await Waits.IdleAsync();
+                verify();
+                await Waits.IdleAsync();
+                report.CheckClipping(dialog, name);
+                report.CheckHitTesting(dialog, name);
+                report.Save(Renderer.Window(dialog, 1.0), name + "-100.png");
+                report.Save(Renderer.Window(dialog, 1.5), name + "-150.png");
+            }
+            finally { dialog.Close(); }
+        }
+
+        // Synthetic client only. Do not copy pixels from a real game or another window.
+        var scene = new DrawingVisual();
+        OcrLine[] lines =
+        [
+            new("Load game", new RectPx(80, 120, 166, 38), []),
+            new("Settings", new RectPx(80, 182, 136, 38), []),
+            new("Exit", new RectPx(80, 244, 60, 38), []),
+            new("A visitor at this hour?", new RectPx(405, 600, 440, 38), []),
+        ];
+        using (var context = scene.RenderOpen())
+        {
+            context.DrawRectangle(Brushes.MidnightBlue, null, new Rect(0, 0, 1280, 720));
+            foreach (var line in lines)
+                context.DrawText(new FormattedText(line.Text, System.Globalization.CultureInfo.InvariantCulture,
+                    FlowDirection.LeftToRight, new Typeface("Segoe UI"), 32, Brushes.White, 1), new Point(line.Box.X, line.Box.Y));
+        }
+        var bitmap = new RenderTargetBitmap(1280, 720, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(scene);
+        bitmap.Freeze();
+        var suggestions = GameZone.Suggest(lines, new RectPx(0, 0, 1280, 720));
+        var zones = new GameZonesWindow(bitmap, [], suggestions, temporary: true);
+        await PreviewAsync(zones, "strefy", () =>
+        {
+            var suggest = (Button)zones.FindName("Suggest");
+            suggest.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            if (zones.Zones.Count != 2) throw new InvalidOperationException("Brak propozycji menu lub dialogu.");
+            Invoke(zones, "OnUndo", zones, new RoutedEventArgs());
+            if (zones.Zones.Count != 0) throw new InvalidOperationException("Cofanie zmian obszarów.");
+            suggest.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        });
+
+        var profile = new CatalogProfile(new GameProfile { Id = "preview", Name = "Przykładowa gra" }, "preview");
+        var prepare = new PrepareGameWindow(profile, paths, new AppSettings { CacheOnlyMode = true },
+            new MockTranslationProvider(), cache, new UsageTracker());
+        await PreviewAsync(prepare, "przygotowanie", () =>
+        {
+            if (((Button)prepare.FindName("Translate")).IsEnabled)
+                throw new InvalidOperationException("Aktywna wysyłka w Cache-only.");
+        });
     }
 
     private static async Task RenderResultPanelAsync(AppSettings settings, PreviewReport report)

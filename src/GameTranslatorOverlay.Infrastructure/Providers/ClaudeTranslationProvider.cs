@@ -83,17 +83,20 @@ public sealed class ClaudeTranslationProvider(
             ? Task.CompletedTask
             : ProviderHttp.WarmUpAsync(httpClient, new Uri(ApiBaseUrl + "/"), cancellationToken);
 
-    private sealed record ClientForKey(string ApiKey, AnthropicClient Client);
+    private sealed record ClientForKey(string ApiKey, int Retries, AnthropicClient Client);
 
     private ClientForKey? _client;
 
     /// <summary>Jeden klient SDK na klucz — zmiana klucza w ustawieniach tworzy nowego.</summary>
-    private AnthropicClient CreateClient(string apiKey)
+    private AnthropicClient CreateClient(string apiKey, bool metered = false)
     {
+        // SDK nie raportuje osobno swoich ponowień. Przy rezerwacji każda próba
+        // musi przejść przez bramkę budżetu, również po 429 i przekroczeniu czasu.
+        var retries = metered ? 0 : Math.Min(Options.MaxRetries, 1);
         var current = Volatile.Read(ref _client);
-        if (current is not null && current.ApiKey == apiKey) return current.Client;
+        if (current is not null && current.ApiKey == apiKey && current.Retries == retries) return current.Client;
 
-        var created = new ClientForKey(apiKey, new AnthropicClient
+        var created = new ClientForKey(apiKey, retries, new AnthropicClient
         {
             HttpClient = httpClient,
             // Adres i dane logowania ustawiamy jawnie: SDK czytałby inaczej ANTHROPIC_BASE_URL
@@ -104,21 +107,24 @@ public sealed class ClaudeTranslationProvider(
             AuthToken = null,
             // SDK ponawia także timeouty; przy 60 s na próbę więcej niż jedna powtórka
             // blokowałaby miejsce tłumaczenia w trybie live na minuty.
-            MaxRetries = Math.Min(Options.MaxRetries, 1),
+            MaxRetries = retries,
             Timeout = Options.RequestTimeout,
         });
         Volatile.Write(ref _client, created);
         return created.Client;
     }
 
-    protected override async Task<string?> CompleteAsync(string systemPrompt, string userMessage, CancellationToken cancellationToken)
+    protected override async Task<string?> CompleteAsync(
+        string systemPrompt, string userMessage, Action? beforeSend, CancellationToken cancellationToken)
     {
         var model = ResolveModel();
-        var client = CreateClient(ResolveApiKey());
+        var client = CreateClient(ResolveApiKey(), metered: beforeSend is not null);
         var parameters = BuildParameters(model, systemPrompt, userMessage);
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            beforeSend?.Invoke();
             var response = await client.Beta.Messages.Create(parameters, cancellationToken).ConfigureAwait(false);
 
             // SDK sprawdza pola odpowiedzi leniwie — odczyt też może rzucić (np. portal Wi-Fi
@@ -147,10 +153,10 @@ public sealed class ClaudeTranslationProvider(
     }
 
     protected override async Task<string?> CompleteStreamingAsync(
-        string systemPrompt, string userMessage, LlmTranslationStreamParser stream, CancellationToken cancellationToken)
+        string systemPrompt, string userMessage, LlmTranslationStreamParser stream, Action? beforeSend, CancellationToken cancellationToken)
     {
         var model = ResolveModel();
-        var client = CreateClient(ResolveApiKey());
+        var client = CreateClient(ResolveApiKey(), metered: beforeSend is not null);
         var parameters = BuildParameters(model, systemPrompt, userMessage);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -160,6 +166,8 @@ public sealed class ClaudeTranslationProvider(
         string? stopReason = null;
         try
         {
+            deadline.Token.ThrowIfCancellationRequested();
+            beforeSend?.Invoke();
             await foreach (var streamEvent in client.Beta.Messages.CreateStreaming(parameters, deadline.Token)
                                .WithCancellation(deadline.Token).ConfigureAwait(false))
             {

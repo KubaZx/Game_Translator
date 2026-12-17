@@ -23,6 +23,7 @@ public sealed class WindowsOcrProvider : IOcrProvider
     private readonly Lock _enginesLock = new();
     private const long BandRetryBackoffMs = 2000;
     private long _bandRetryAfter;
+    private long _labelRetryAfter;
 
     public string Name => "Windows OCR";
 
@@ -98,6 +99,26 @@ public sealed class WindowsOcrProvider : IOcrProvider
             }
         }
 
+        // Only one bounded crop per pass, and throttle it on animated backgrounds.
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _labelRetryAfter);
+        if (now >= last && lines.Count > 0 && (bitmap.Width >= 420 || bitmap.Height >= 120)
+            && SelectiveOcr.Plan(lines, bitmap.Width, bitmap.Height, MaxImageDimension) is { } retry
+            && Interlocked.CompareExchange(ref _labelRetryAfter, now + 450, last) == last)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var crop = OcrBands.Crop(bitmap, retry.Crop);
+            if (retry.Factor > 1) crop = Capture.ScreenCapture.Rescale(crop, retry.Factor);
+            var alternatives = await RecognizeLinesAsync(engine, gate, crop, cancellationToken).ConfigureAwait(false);
+            var original = lines[retry.Index];
+            var better = SelectiveOcr.Choose(original, alternatives, retry.Crop, retry.Factor);
+            if (!ReferenceEquals(original, better))
+            {
+                var refined = lines.ToArray();
+                refined[retry.Index] = better;
+                lines = refined;
+            }
+        }
         return new OcrResult(lines, language.LanguageTag);
     }
 

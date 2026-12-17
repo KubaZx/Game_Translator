@@ -33,6 +33,7 @@ public sealed class CorpusIndex
     private readonly Dictionary<string, int> _loose;
     private readonly Dictionary<long, int[]> _postings;
     private readonly HashSet<string> _speakers;
+    private readonly Dictionary<(string Text, string Speaker), CorpusEntry> _variants = [];
     private readonly HashSet<string> _words;
     private readonly int[][] _shortTexts;
     private readonly int[] _byLoose;
@@ -49,6 +50,8 @@ public sealed class CorpusIndex
         _loose = loose;
         _postings = postings;
         _speakers = speakers;
+        foreach (var entry in CorpusTranslationKey.SpeakerVariants(entries))
+            _variants.TryAdd((CorpusText.MatchKey(entry.En), CorpusTranslationKey.Speaker(entry)), entry);
         _words = words;
         _maxPostingLength = Math.Max(1000, texts.Length / 16);
         var buckets = new List<int>[MaxShortTextLength + 1];
@@ -204,6 +207,8 @@ public sealed class CorpusIndex
     internal int FindLoose(string looseKey) => _loose.TryGetValue(looseKey, out var id) ? id : -1;
 
     public bool IsSpeaker(string looseKey) => _speakers.Contains(looseKey);
+
+    internal CorpusEntry? Variant(string key, string speaker) => _variants.GetValueOrDefault((key, speaker));
 
     internal static void AddTrigrams(string text, HashSet<long> target)
     {

@@ -2,9 +2,13 @@ using System.Text;
 using System.Text.RegularExpressions;
 using GameTranslatorOverlay.Core.Corpus;
 
-namespace GameTranslatorOverlay.CorpusTool.Translation;
+namespace GameTranslatorOverlay.Infrastructure.Corpus;
 
-public sealed record CorpusUniqueText(string Key, string SourceText, CorpusEntry Entry, int Occurrences, int Position);
+public sealed record CorpusUniqueText(string Key, string SourceText, CorpusEntry Entry, int Occurrences, int Position)
+{
+    public string CacheKey { get; init; } = Key;
+    public bool SpeakerVariant => CacheKey != Key;
+}
 
 public sealed record CorpusTranslationBatch(
     int Chain,
@@ -24,6 +28,9 @@ public static partial class CorpusTranslationPlanner
     public static CorpusUniqueTexts Unique(IReadOnlyList<CorpusEntry> entries, IReadOnlySet<CorpusEntryKind>? kinds = null)
     {
         var byKey = new Dictionary<string, int>(StringComparer.Ordinal);
+        // Compute collisions before filtering. A subtitles-only run and a full
+        // run must write exactly the same lookup key for the same line.
+        var variants = CorpusTranslationKey.SpeakerVariants(entries).ToHashSet();
         var texts = new List<CorpusUniqueText>();
         var duplicates = 0;
         var empty = 0;
@@ -38,14 +45,15 @@ public static partial class CorpusTranslationPlanner
                 empty++;
                 continue;
             }
-            if (byKey.TryGetValue(key, out var index))
+            var cacheKey = variants.Contains(entry) ? CorpusTranslationKey.ForSpeaker(entry) : key;
+            if (byKey.TryGetValue(cacheKey, out var index))
             {
                 texts[index] = texts[index] with { Occurrences = texts[index].Occurrences + 1 };
                 duplicates++;
                 continue;
             }
-            byKey[key] = texts.Count;
-            texts.Add(new CorpusUniqueText(key, CorpusTranslationKey.DisplayText(entry.En).Trim(), entry, 1, texts.Count));
+            byKey[cacheKey] = texts.Count;
+            texts.Add(new CorpusUniqueText(key, CorpusTranslationKey.DisplayText(entry.En).Trim(), entry, 1, texts.Count) { CacheKey = cacheKey });
         }
         return new CorpusUniqueTexts(texts, considered, duplicates, empty);
     }
@@ -56,8 +64,10 @@ public static partial class CorpusTranslationPlanner
         var batches = new List<CorpusTranslationBatch>();
         var chain = 0;
 
+        // DeepL only accepts a shared scene, so never put two speakers' variants
+        // of a sentence in the same batch. Normal dialogue keeps scene order.
         var dialogUnits = texts.Where(static t => t.Entry.Kind == CorpusEntryKind.Dialog)
-            .GroupBy(static t => (t.Entry.Source, t.Entry.Node))
+            .GroupBy(static t => (t.Entry.Source, t.Entry.Node, Speaker: t.SpeakerVariant ? CorpusTranslationKey.Speaker(t.Entry) : null))
             .OrderBy(static g => g.Min(static t => t.Position));
         foreach (var unit in dialogUnits)
         {
@@ -75,7 +85,8 @@ public static partial class CorpusTranslationPlanner
             .ThenBy(static t => t.Entry.Order ?? int.MaxValue)
             .ThenBy(static t => t.Position)
             .ToList();
-        foreach (var chunk in subtitles.Chunk(size))
+        foreach (var group in subtitles.GroupBy(static t => t.SpeakerVariant ? CorpusTranslationKey.Speaker(t.Entry) : null))
+        foreach (var chunk in group.Chunk(size))
         {
             batches.Add(Build(chain++, 0, CorpusEntryKind.Subtitle, SubtitleScene(chunk), chunk));
         }

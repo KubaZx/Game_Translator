@@ -26,6 +26,7 @@ public sealed record LiveOverlayBlock(
     public int ProbeTextRgb => Probe?.TextRgb ?? ColorRgb;
     public int ProbeBackgroundRgb => Probe?.BackgroundRgb ?? BackgroundRgb;
 
+    public bool PreservesValue { get; init; }
     public bool Provisional { get; init; }
 
     public string? CacheKey { get; init; }

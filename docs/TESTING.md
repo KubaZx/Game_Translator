@@ -1,5 +1,36 @@
 # Testy i pomiary — GameTranslatorOverlay
 
+## Sprawdzenie 0.11.0 z 17 grudnia 2026
+
+Windows, .NET 10, Release. Przeszło 2647 testów xUnit (1968 Core, 507 Infrastructure,
+172 CorpusTool), bez pominiętych. Osobny przebieg przed dodaniem testu ponawiania
+przechwytywania okna, z `-p:PathMap=` i ustawieniami
+`tests/coverage.runsettings` dał 97,42% linii Core i 94,60% Infrastructure na tym komputerze.
+SmokeTest używa systemowego OCR, tymczasowej bazy i atrapy. UiPreview sprawdza m.in.
+cofnięcie propozycji w edytorze, blokadę wysyłki, stan przypiętego panelu po wyjściu
+z trybu prywatnego oraz przycięcia i klikalność obu nowych okien.
+
+Wyniki pojedynczych lokalnych przebiegów [SceneReplay](../tools/GameTranslatorOverlay.SceneReplay/README.md)
+opisują czas do przekazania aktualizacji przez sesję. Nie mierzą czasu prezentacji na monitorze.
+
+| Scenariusz | Warunki | Obserwacja |
+|---|---|---|
+| `displayed` | Windows OCR, Mock 0 ms | Stary napis usunięty po 97 ms, bez powrotu |
+| `inflight` | Windows OCR, Mock 500 ms | Stary napis usunięty po 38 ms, spóźniona odpowiedź odrzucona |
+| `aba` | sztuczny OCR, powrót do poprzedniego widoku | Usunięcie po 36 ms, zero spóźnionych aktualizacji |
+| `saturation` | oba miejsca zajęte, Mock 2000 ms | Znany wiersz po 445 ms przy obu zajętych miejscach, komplet po 3606 ms |
+| `stale-busy` | znikający napis na zmiennym tle | Usunięcie po 65 ms, bez powrotu |
+| `typing` | dwie kwestie pisane literami | Dwa żądania Mock, zero tłumaczeń urwanych fragmentów |
+| `black-frame` | czarna klatka w oknie testowym | Zero klatek z pulpitu w tej próbie |
+| `window-only` | start od czerni, WGC wyłączone | Od powrotu obrazu do napisu 905 ms, przed skróceniem odstępu 8724 ms. Zero klatek z pulpitu |
+| `manual-correction` | zmiana widocznego tłumaczenia | Po zapisie aktualizacja po 3 ms, ten sam prostokąt i klucz, bez kolejnego zapytania |
+| `settings-change` | zmiana ustawień podczas pracy Mock | Pełny odczyt po zmianie, po serii zmian jedno wznowienie |
+
+Żaden z tych pomiarów nie korzystał z płatnego API. Nadal potrzebne są próby w kilku
+grach, z rozmaitymi układami HUD, animacjami, zmianami okien i prawdziwymi dostawcami.
+
+## Wcześniejsze pomiary
+
 Stan sprawdzony 9 listopada 2026 (wydanie 0.10.1): **2570 testów xUnit** — **1904 Core**,
 **499 Infrastructure** i **167 CorpusTool** — oraz kompilacja całego rozwiązania (z aplikacją
 WPF, narzędziami i benchmarkami) bez ostrzeżeń. Ta runda była weryfikowana na Windows

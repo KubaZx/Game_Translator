@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Windows;
@@ -47,6 +48,10 @@ public partial class MainWindow : Window
     private readonly ILogger<MainWindow> _logger;
     private LiveTranslationSession? _liveSession;
     private IntPtr _liveWindowHandle;
+    private TargetWindow? _liveTarget;
+    private long _manualEpoch;
+    private bool _autoChoosing;
+    private bool _manualProfileForWindow;
 
     // Teksty pokazanych komunikatów nakładki — pętla live odrzuca ich odczyty OCR
     // (filtr anty-sprzężeniowy, gdy wykluczenie nakładki z przechwytywania zawiedzie).
@@ -109,6 +114,7 @@ public partial class MainWindow : Window
         _userProfiles = UserProfileStore.CreateDefault(paths);
 
         InitializeComponent();
+        _overlay.FirstFrameMs = elapsed => _usage.Latency.Record(LatencyStage.OverlayFrame, elapsed);
         Icon = AppLogo.CreateWindowIcon();
         Loaded += OnLoaded;
         Closed += OnClosedHandler;
@@ -182,6 +188,8 @@ public partial class MainWindow : Window
         TxtFontSize.Text = _settings.OverlayFontSize.ToString(CultureInfo.InvariantCulture);
         ChkCacheOnly.IsChecked = _settings.CacheOnlyMode;
         ChkPrivate.IsChecked = _settings.PrivateMode;
+        ChkPinProfile.IsChecked = _settings.PinProfile;
+        ChkWindowOnly.IsChecked = _settings.LiveWindowOnly;
         ChkOverlayNotices.IsChecked = _settings.ShowOverlayNotices;
         ChkQualityMarks.IsChecked = _settings.ShowQualityMarks;
         ListQualityWarnings.ItemsSource = _qualityWarnings;
@@ -546,8 +554,18 @@ public partial class MainWindow : Window
 
     private void OnTranslateRegionClick(object sender, RoutedEventArgs e) => _ = TranslateRegionInteractiveAsync();
 
+    private void ForgetManualResults()
+    {
+        _manualEpoch++;
+        _panel.ForgetResults();
+        TxtLastOcr.Text = TxtLastTranslation.Text = TxtTiming.Text = string.Empty;
+        if (_liveSession is null) _overlay.ClearBlocks(preserveUserHidden: true);
+    }
+
     private async Task TranslateRegionInteractiveAsync()
     {
+        if (_preparingGame || _selectingZones) return;
+        var epoch = _manualEpoch;
         if (_selectingRegion)
         {
             if (RegionSelectWindow.IsOpen)
@@ -583,9 +601,10 @@ public partial class MainWindow : Window
             _panel.Hide();
             await Task.Delay(90);
 
+            if (epoch != _manualEpoch) return;
             SetStatus("Tłumaczę zaznaczony region…");
             var result = await _orchestrator.TranslateRegionAsync(selected);
-            DisplayResult(result);
+            if (epoch == _manualEpoch) DisplayResult(result);
         }
         catch (OperationCanceledException)
         {
@@ -661,7 +680,14 @@ public partial class MainWindow : Window
         }
         else
         {
-            _panel.ShowResults(result, _settings, SaveCorrectionAsync, AddTermAsync);
+            var epoch = _manualEpoch;
+            var version = _orchestrator.PipelineVersion;
+            bool IsCurrent() => epoch == _manualEpoch && version == _orchestrator.PipelineVersion;
+            _panel.ShowResults(result, _settings,
+                (item, correction) => IsCurrent() ? SaveCorrectionAsync(item, correction)
+                    : Task.FromException(new InvalidOperationException("Zmieniono ustawienia. Przetłumacz obszar ponownie.")),
+                item => IsCurrent() ? AddTermAsync(item)
+                    : Task.FromException(new InvalidOperationException("Zmieniono ustawienia. Przetłumacz obszar ponownie.")));
         }
 
         UpdateCounters();
@@ -783,6 +809,7 @@ public partial class MainWindow : Window
 
     private async void OnTestKeyClick(object sender, RoutedEventArgs e)
     {
+        if (_settings.CacheOnlyMode) return;
         SetStatus("Testuję połączenie z dostawcą tłumaczeń…");
         try
         {
@@ -816,6 +843,7 @@ public partial class MainWindow : Window
     private void UpdateProviderPanel()
     {
         var provider = CurrentProviderInfo;
+        BtnProviderTest.IsEnabled = !_settings.CacheOnlyMode;
         GrpProvider.Header = $"Dostawca: {provider.DisplayName}";
         PnlAzureSettings.Visibility = VisibleFor(provider, ProviderSetting.AzureRegion);
         PnlLlmSettings.Visibility = VisibleFor(provider, ProviderSetting.LlmEndpoint);
@@ -892,6 +920,14 @@ public partial class MainWindow : Window
         // nie może przebudowywać pipeline'u (to anuluje tłumaczenia będące w locie).
         string? warning = null;
 
+        var oldProfile = _settings.ActiveProfileId;
+        var oldWindowOnly = _settings.LiveWindowOnly;
+        var oldLanguage = _settings.SourceLanguage;
+        var oldProvider = _settings.Provider;
+        var oldPlacement = (_settings.LiveDisplayMode, _settings.OverlayPlacement);
+        if (ReferenceEquals(sender, CmbProfile) && !_autoChoosing) _manualProfileForWindow = true;
+        _settings.PinProfile = ChkPinProfile.IsChecked == true;
+        _settings.LiveWindowOnly = ChkWindowOnly.IsChecked == true;
         _settings.SourceLanguage = CmbSourceLang.SelectedItem as string ?? "en";
         _settings.TargetLanguage = CmbTargetLang.SelectedItem as string ?? "pl";
         _settings.Provider = (CmbProvider.SelectedItem as TranslationProviderInfo)?.Id ?? TranslationProviderCatalog.DeepL.Id;
@@ -949,7 +985,13 @@ public partial class MainWindow : Window
             _qualityWarnings.Clear();
             _qualityWarningsVersion = -1;
             SyncQualityWarnings();
-            if (!_settings.PrivateMode) RestorePersistedProfileSelection();
+            _privateZones.Clear();
+            _manualProfileForWindow = false;
+            if (!_settings.PrivateMode)
+            {
+                _privateGameProcess = _privateGameTitle = null;
+                RestorePersistedProfileSelection();
+            }
         }
 
         var selectedProfileName = CmbProfile.SelectedItem as string;
@@ -986,13 +1028,25 @@ public partial class MainWindow : Window
         // która wyczyściłaby pamięć dialogu i anulowała tłumaczenia w locie.
         var pipelineSnapshot = _settings.PipelineSnapshot();
         var rebuild = pipelineSnapshot != _appliedPipelineJson;
+        var restart = privateChanged || oldWindowOnly != _settings.LiveWindowOnly || oldProfile != _settings.ActiveProfileId
+            || oldLanguage != _settings.SourceLanguage || oldPlacement != (_settings.LiveDisplayMode, _settings.OverlayPlacement);
+        var target = restart ? _liveTarget : null;
+        if (target is not null)
+        {
+            StopLiveSession();
+            _overlay.ClearBlocks(preserveUserHidden: true);
+        }
         if (rebuild)
         {
+            ForgetManualResults();
+            if (oldProvider != _settings.Provider) _usage.Latency.Reset();
             _orchestrator.RebuildPipeline();
             _appliedPipelineJson = pipelineSnapshot;
             UpdateGameProfileCard();
         }
 
+        if (target is not null && IsSameTarget(target))
+            StartLive(target, remember: false);
         if (!PersistSettings()) return;
         _appliedSettingsJson = snapshot;
 
@@ -1060,6 +1114,7 @@ public partial class MainWindow : Window
 
         TxtStatApiRequests.Text = requests;
         TxtStatApiChars.Text = characters;
+        TxtStatApiRequests.ToolTip = $"Zakończone partie tłumaczeń: {_usage.CompletedBatches:N0} · {_usage.CompletedBatchCharacters:N0} zn.";
         TxtStatCache.Text = cache;
         TxtStatGlossary.Text = glossary;
         TxtStatErrors.Text = failed.ToString(culture);
@@ -1230,28 +1285,28 @@ public partial class MainWindow : Window
         TxtProfileEditError.Text = string.Empty;
         UpdateGameProfileCard();
         if (_loadingUi || _preselectingRememberedGame || WindowsList.SelectedItem is not TargetWindow window) return;
+        ForgetManualResults();
+        _manualProfileForWindow = false;
+        if (CmbManageProfiles.SelectedIndex > 0) CmbManageProfiles.SelectedIndex = 0;
         _manuallyChosenProcesses.Add(LiveTargetResolver.NormalizeProcessName(window.ProcessName));
         ApplyProfileAutoSelection(window);
     }
 
     /// <summary>
-    /// Autodetekcja profilu po nazwie procesu — gdy nie wybrano profilu albo wybrany jest profil
-    /// innej gry; profil bez nazw procesów zostaje (decyzja użytkownika). Zmiana profilu przebudowuje pipeline,
-    /// więc przy działającej sesji live nic nie robimy: przebudowa anulowałaby jej tłumaczenia.
-    /// Skrót live wywołuje to PRZED startem sesji.
+    /// Automatyczny profil dotyczy tylko rozpoznanej gry. Przypięty wybór obowiązuje między grami.
     /// </summary>
     private void ApplyProfileAutoSelection(TargetWindow window)
     {
-        if (_liveSession is not null) return;
-        var selected = CmbProfile.SelectedItem as string;
-        var current = _orchestrator.Profiles.FirstOrDefault(p => p.Name == selected);
-        if (current is null && selected != NoProfileLabel) return;
-
-        if (ProfileProcessMatcher.AutoSelect(_orchestrator.Profiles, current, window.ProcessName, IsOwnProfile) is { } match)
-        {
-            CmbProfile.SelectedItem = match.Name;
-            SetStatus($"Wykryto grę „{match.Name}” — profil włączony automatycznie.");
-        }
+        if (_liveSession is not null || _manualProfileForWindow && WindowsList.SelectedItem is TargetWindow w && w.Handle == window.Handle) return;
+        var current = _orchestrator.ActiveProfile;
+        var match = ProfileProcessMatcher.ResolveForWindow(_orchestrator.Profiles, current, window.ProcessName,
+            _settings.PinProfile, IsOwnProfile);
+        if (current?.Id == match?.Id) return;
+        _autoChoosing = true;
+        try { CmbProfile.SelectedItem = match?.Name ?? NoProfileLabel; }
+        finally { _autoChoosing = false; }
+        SetStatus(match is null ? "Gra bez profilu — włączono ustawienia ogólne."
+            : $"Wykryto grę „{match.Name}” — profil włączony automatycznie.");
     }
 
     private string? RememberedGameProcess => _privateGameProcess ?? _settings.LastGameProcess;
@@ -1278,6 +1333,7 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task ToggleLiveFromHotkeyAsync()
     {
+        if (_preparingGame || _selectingZones) return;
         if (_liveSession is not null)
         {
             // Zadanie ze skrótu/zasobnika jest odrzucane (`_ =`), więc wyjątek z zamykania sesji
@@ -1424,14 +1480,27 @@ public partial class MainWindow : Window
         StartLive(window);
     }
 
-    private void StartLive(TargetWindow window)
+    private static bool IsSameTarget(TargetWindow target) =>
+        NativeMethods.IsWindow(target.Handle)
+        && NativeMethods.GetWindowThreadProcessId(target.Handle, out var owner) != 0 && owner == target.ProcessId;
+
+    private void StartLive(TargetWindow window, bool remember = true)
     {
-        if (_liveSession is not null) return;
+        if (_liveSession is not null || _preparingGame || _selectingZones) return;
+        if (!IsSameTarget(window))
+        {
+            SetStatus("Wybrane okno już nie należy do gry. Wybierz okno ponownie.");
+            return;
+        }
+        if (remember) ApplyProfileAutoSelection(window);
+        ForgetManualResults();
+        _liveZones = ZonesFor(window);
 
         var profile = _orchestrator.ActiveProfile;
         var upscale = OcrScaling.ResolvePreference(profile?.Ocr?.Upscale, _settings.OcrUpscale);
         var options = new LiveSessionOptions
         {
+            GameProcessId = window.ProcessId,
             Fps = profile?.ChangeDetection?.Fps ?? ChangeDetectionProfileSettings.AppDefaultFps,
             // Domyślnie 0: każda mocna zmiana komórki budzi przetwarzanie — krótkie
             // linijki dialogów w grach ze statycznym obrazem zmieniają ledwie kilka komórek.
@@ -1444,6 +1513,9 @@ public partial class MainWindow : Window
             IdentityEchoSafe = () => (Ui.OverlayBlockRenderer.HidesIdenticalText(_settings) && _settings.LiveDisplayMode != "subtitle") || _overlay.IsCaptureExclusionActive,
             IgnoreRegions = profile?.Live?.IgnoreRegions ?? [],
             UseGraphicsCapture = _settings.LiveGraphicsCapture,
+            WindowOnly = _settings.LiveWindowOnly,
+            Zones = _liveZones,
+            SubtitleMode = () => _settings.LiveDisplayMode == "subtitle",
         };
 
         // Wczesne utworzenie HWND nakładki, żeby wiedzieć, czy wykluczenie z capture działa.
@@ -1468,35 +1540,63 @@ public partial class MainWindow : Window
         LiveTranslationSession? session = null;
         var overlayGate = new object();
         var overlayChain = Task.CompletedTask;
+        long renderEpoch = 0;
+        HashSet<string> previousKeys = new(StringComparer.Ordinal);
         session = new LiveTranslationSession(
             _orchestrator, _ocr, window.Handle, options,
             update =>
             {
                 lock (overlayGate)
                 {
-                    overlayChain = overlayChain.ContinueWith(_ =>
+                    var submitted = Stopwatch.GetTimestamp();
+                    var urgent = update.ClearOverlay || update.ClearSubtitle || update.HideOverlay || update.Stopped;
+                    if (update.ClearOverlay || update.HideOverlay) previousKeys.Clear();
+                    if (update.Blocks is { } blocks)
                     {
-                        PrepareOverlayFonts(update);
-                        Dispatcher.BeginInvoke(() =>
+                        var keys = blocks.Select(static b => b.Key).ToHashSet(StringComparer.Ordinal);
+                        urgent |= !previousKeys.IsSubsetOf(keys);
+                        previousKeys = keys;
+                    }
+                    var epoch = urgent ? Interlocked.Increment(ref renderEpoch) : Volatile.Read(ref renderEpoch);
+                    bool Obsolete() => !urgent && epoch != Volatile.Read(ref renderEpoch);
+                    void Enqueue() => Dispatcher.BeginInvoke(() =>
+                    {
+                        if (Obsolete() || !ReferenceEquals(session, _liveSession)) return;
+                        if (update.Blocks is { Count: > 0 } || update.SubtitleText is not null)
+                            _usage.Latency.Record(LatencyStage.OverlayQueue, Stopwatch.GetElapsedTime(submitted).TotalMilliseconds);
+                        HandleLiveUpdateSafely(update);
+                        if (urgent)
+                            _usage.Latency.Record(LatencyStage.OverlayClear, Stopwatch.GetElapsedTime(submitted).TotalMilliseconds);
+                    });
+                    // A disappearing label must not queue behind a font search. Earlier
+                    // clears still run in order, even when they affect different layers.
+                    if (urgent)
+                    {
+                        overlayChain = Task.CompletedTask;
+                        Enqueue();
+                    }
+                    else
+                    {
+                        overlayChain = overlayChain.ContinueWith(_ =>
                         {
-                            // Aktualizacje nieaktywnej (zatrzymanej/wymienionej) sesji nie mogą
-                            // malować po nakładce ani ubijać nowej sesji.
-                            if (!ReferenceEquals(session, _liveSession)) return;
-                            HandleLiveUpdateSafely(update);
-                        });
-                    }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                            if (Obsolete()) return;
+                            PrepareOverlayFonts(update);
+                            if (!Obsolete()) Enqueue();
+                        }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                    }
                 }
             },
             _logger);
         _liveSession = session;
         _liveWindowHandle = window.Handle;
+        _liveTarget = window;
         _liveUpdateFailures = 0;
         session.Start();
 
         UpdateLiveControls();
         SetLiveIndicator(LiveIndicatorState.Active);
         SetStatus($"Tryb live uruchomiony dla „{window.Title}” ({options.Fps:0.#} analiz/s).");
-        RememberGame(window);
+        if (remember) RememberGame(window);
     }
 
     private string LiveMenuHeader() => _liveSession is not null
@@ -1619,12 +1719,15 @@ public partial class MainWindow : Window
             else
             {
                 ApplyProfileFonts();
+                _overlay.GameBounds = update.WindowBounds;
+                _overlay.ProtectedAreas = _liveZones.Where(z => z.Kind == GameZoneKind.Protected)
+                    .Select(z => z.Project(update.WindowBounds)).ToArray();
                 _overlay.UpdateLiveBlocks(blocks, _settings);
             }
         }
     }
 
-    private static readonly TimeSpan OverlayFontsWait = TimeSpan.FromMilliseconds(600);
+    private static readonly TimeSpan OverlayFontsWait = TimeSpan.FromMilliseconds(90);
 
     private void PrepareOverlayFonts(LiveUpdate update)
     {
@@ -1650,6 +1753,8 @@ public partial class MainWindow : Window
         _liveSession?.Dispose();
         _liveSession = null;
         _liveWindowHandle = IntPtr.Zero;
+        _liveTarget = null;
+        _liveZones = [];
         TxtLiveScreenWarning.Visibility = Visibility.Collapsed;
         UpdateLiveControls();
         SetLiveIndicator(LiveIndicatorState.Idle);

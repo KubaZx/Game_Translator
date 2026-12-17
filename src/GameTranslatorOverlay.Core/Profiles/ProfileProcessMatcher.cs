@@ -26,6 +26,15 @@ public static class ProfileProcessMatcher
         return current.ProcessNames.Count > 0 && !Matches(current, processName) ? match : null;
     }
 
+    // AutoSelect returns null both for "keep" and "no match". Here null
+    // unambiguously means the universal profile should become active.
+    public static GameProfile? ResolveForWindow(IEnumerable<GameProfile> profiles, GameProfile? current,
+        string? processName, bool pinned, Func<GameProfile, bool>? preferred = null)
+    {
+        if (pinned || current is not null && Matches(current, processName)) return current;
+        return FindByProcess(profiles, processName, preferred);
+    }
+
     private static bool Matches(GameProfile profile, string? processName) =>
         profile.ProcessNames.Any(name => LiveTargetResolver.SameProcess(name, processName));
 }

@@ -11,7 +11,8 @@ public sealed record TranslationOutcomePart(string ScreenText, string? CacheKey,
     public bool IsLiteral => CacheKey is null;
 }
 
-internal sealed record TranslationUnit(string Key, string ScreenText, string Separator, bool Literal, bool FromCorpus, bool ExactMatch = false, bool Prefix = false);
+internal sealed record TranslationUnit(string Key, string ScreenText, string Separator, bool Literal, bool FromCorpus, bool ExactMatch = false, bool Prefix = false,
+    string? SpeakerCacheKey = null);
 
 internal sealed class UnitPlan(IReadOnlyList<TranslationUnit> units)
 {
@@ -274,7 +275,8 @@ internal static partial class TranslationUnitPlanner
             var units = new List<(int, TranslationUnit)>(2);
             if (literal is not null) units.Add((0, new TranslationUnit(literal, literal, string.Empty, Literal: true, FromCorpus: false)));
             units.Add((offset, new TranslationUnit(key, screenText, string.Empty, Literal: false, FromCorpus: true,
-                ExactMatch: segment.Match.Kind == CorpusMatchKind.Exact, Prefix: segment.Match.IsPrefix)));
+                ExactMatch: segment.Match.Kind == CorpusMatchKind.Exact, Prefix: segment.Match.IsPrefix,
+                SpeakerCacheKey: literal is null ? null : segment.Match.SpeakerCacheKey)));
             return units;
         }
 

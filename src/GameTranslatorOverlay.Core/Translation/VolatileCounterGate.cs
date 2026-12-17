@@ -32,7 +32,31 @@ public sealed partial class VolatileCounterGate(TimeProvider? timeProvider = nul
         public DateTimeOffset MutedUntil { get; set; } = DateTimeOffset.MinValue;
         public string? LastSource { get; set; }
         public string? LastTranslation { get; set; }
+        public Dictionary<int, (string Source, string Translation)>? PolishForms { get; set; }
     }
+
+    // Najczęstsze samodzielne etykiety, bez zgadywania przypadku w pełnym zdaniu.
+    private static readonly string[][] PolishLabels =
+    [
+        ["klucz", "klucze", "kluczy"], ["punkt", "punkty", "punktów"], ["moneta", "monety", "monet"],
+        ["życie", "życia", "żyć"], ["próba", "próby", "prób"], ["sekunda", "sekundy", "sekund"],
+        ["minuta", "minuty", "minut"], ["godzina", "godziny", "godzin"], ["przedmiot", "przedmioty", "przedmiotów"],
+        ["mikstura", "mikstury", "mikstur"], ["nabój", "naboje", "nabojów"], ["ładunek", "ładunki", "ładunków"],
+    ];
+
+    private static int PolishForm(string digits)
+    {
+        var significant = digits.TrimStart('0');
+        if (significant == "1") return 0;
+        return significant.Length > 0 && significant[^1] is '2' or '3' or '4'
+            && (significant.Length == 1 || significant[^2] != '1') ? 1 : 2;
+    }
+
+    [GeneratedRegex(@"^(?<value>[0-9]+) (?<label>[\p{Ll}]+)$", RegexOptions.CultureInvariant)]
+    private static partial Regex BareCount();
+
+    [GeneratedRegex(@"(?<![\d.,])([0-9]+)\s+\p{L}", RegexOptions.CultureInvariant)]
+    private static partial Regex CountBeforeWord();
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private readonly Lock _gate = new();
@@ -134,7 +158,7 @@ public sealed partial class VolatileCounterGate(TimeProvider? timeProvider = nul
         return builder.ToString();
     }
 
-    public CounterDecision Evaluate(string normalizedText, long batch, bool commit = true)
+    public CounterDecision Evaluate(string normalizedText, long batch, bool commit = true, bool polish = true)
     {
         var mask = Mask(normalizedText);
         if (ReferenceEquals(mask, normalizedText)) return CounterDecision.Send;
@@ -154,7 +178,7 @@ public sealed partial class VolatileCounterGate(TimeProvider? timeProvider = nul
             if (state.MutedUntil > now)
             {
                 if (commit && !worded) state.MutedUntil = now + Mute;
-                return Muted(state, normalizedText);
+                return Muted(state, normalizedText, polish && worded);
             }
 
             state.Recent.RemoveAll(entry => now - entry.At >= Window);
@@ -168,7 +192,7 @@ public sealed partial class VolatileCounterGate(TimeProvider? timeProvider = nul
             {
                 if (!commit) return CounterDecision.Send;
                 state.MutedUntil = now + Mute;
-                return Muted(state, normalizedText);
+                return Muted(state, normalizedText, polish && worded);
             }
             if (commit) state.Recent.Add((normalizedText, batch, now));
             return CounterDecision.Send;
@@ -186,10 +210,13 @@ public sealed partial class VolatileCounterGate(TimeProvider? timeProvider = nul
             if (sourceRuns.Count == 0 || !sourceRuns.SequenceEqual(DigitRuns(translation), StringComparer.Ordinal))
             {
                 state.LastSource = state.LastTranslation = null;
+                state.PolishForms = null;
                 return;
             }
             state.LastSource = normalizedSource;
             state.LastTranslation = translation;
+            if (sourceRuns.Count == 1 && CountBeforeWord().IsMatch(translation))
+                (state.PolishForms ??= [])[PolishForm(sourceRuns[0])] = (normalizedSource, translation);
         }
     }
 
@@ -203,11 +230,27 @@ public sealed partial class VolatileCounterGate(TimeProvider? timeProvider = nul
         }
     }
 
-    private static CounterDecision Muted(MaskState state, string normalizedText) =>
-        state.LastSource is { } source && state.LastTranslation is { } translation
-        && (Substitute(normalizedText, source, translation) ?? SubstituteDigitRuns(normalizedText, source, translation)) is { } substituted
+    private static CounterDecision Muted(MaskState state, string normalizedText, bool polish)
+    {
+        if (state.LastSource is not { } source || state.LastTranslation is not { } translation) return CounterDecision.Skip;
+        if (polish && state.PolishForms is { } forms && DigitRuns(normalizedText) is [var digits])
+        {
+            var form = PolishForm(digits);
+            if (BareCount().Match(translation) is { Success: true } match)
+            {
+                var label = match.Groups["label"].Value;
+                foreach (var labels in PolishLabels)
+                    if (labels.Contains(label)) return new CounterDecision(CounterAction.Substitute, $"{digits} {labels[form]}");
+            }
+            // W zdaniu przypadek zależy od kontekstu. Użyj wzorca od dostawcy
+            // dla właściwej kategorii lub pozostaw oryginał bez dodatkowej wysyłki.
+            if (!forms.TryGetValue(form, out var learned)) return CounterDecision.Skip;
+            (source, translation) = learned;
+        }
+        return (Substitute(normalizedText, source, translation) ?? SubstituteDigitRuns(normalizedText, source, translation)) is { } substituted
             ? new CounterDecision(CounterAction.Substitute, substituted)
             : CounterDecision.Skip;
+    }
 
     private void MakeRoom(DateTimeOffset now)
     {

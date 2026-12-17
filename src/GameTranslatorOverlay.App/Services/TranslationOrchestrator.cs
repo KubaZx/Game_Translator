@@ -484,6 +484,8 @@ public sealed class TranslationOrchestrator(
 
     public async Task<ProviderStatus> TestActiveProviderAsync(CancellationToken cancellationToken = default)
     {
+        if (settings.CacheOnlyMode)
+            return new ProviderStatus(false, "Test połączenia jest wyłączony w trybie Cache-only.");
         var status = await ActiveProvider.TestConnectionAsync(cancellationToken).ConfigureAwait(false);
         if (status.IsOk) ResumeProvider();
         return status;

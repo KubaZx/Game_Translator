@@ -428,6 +428,16 @@ repozytorium (z wyjątkiem `eval/private/`), ale nakładka czyta korpus wyłącz
 `corpus` w swoich danych (`%LOCALAPPDATA%\GameTranslatorOverlay\corpus`) — korpusu zapisanego
 gdzie indziej aplikacja nie widzi.
 
+**Aktualizacja z 17 grudnia 2026, 0.11.0.** W zestawie portable dołączamy czytnik do osobnego
+katalogu `CorpusTool`. Kreator **Przygotuj grę** uruchamia tylko jego polecenie `extract`,
+po wybraniu folderu. Recepta pochodzi z dołączonego profilu offline, także dla kopii
+wskazującej go jako bazę. Aplikacja nie przekazuje czytnikowi kluczy API. Ograniczenia
+czytnika pozostają w mocy. Aplikacja wczytuje wygenerowany korpus i planuje tłumaczenie
+wspólnym kodem z `Infrastructure/Corpus`. Dopiero po akceptacji odbiorcy i osobnym kliknięciu
+przekazuje teksty do wskazanego dostawcy. Przygotowanie jest niedostępne w trybie prywatnym,
+a Cache-only wyklucza wysyłkę. Zmiana zakresu unieważnia wcześniejszą zgodę. Osobne polecenie
+CLI `translate` zachowuje własne warunki i ograniczenia opisane w [instrukcji narzędzia](../tools/GameTranslatorOverlay.CorpusTool/README.md).
+
 ## ADR-015: Łatka z wypełnionych liter zamiast rozmytej kopii tła (2026-10-06)
 
 **Kontekst.** W trybie „Na oryginale (zakrywa)” nakładka kładła pod tłumaczeniem rozmytą kopię

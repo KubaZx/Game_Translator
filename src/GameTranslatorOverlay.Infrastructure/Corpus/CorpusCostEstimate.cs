@@ -4,7 +4,7 @@ using GameTranslatorOverlay.Core.Text;
 using GameTranslatorOverlay.Core.Translation;
 using GameTranslatorOverlay.Infrastructure.Providers;
 
-namespace GameTranslatorOverlay.CorpusTool.Translation;
+namespace GameTranslatorOverlay.Infrastructure.Corpus;
 
 public sealed record CorpusCostEstimate
 {
